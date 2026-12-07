@@ -1,0 +1,211 @@
+# Configuración central del bot. Nada de parámetros hardcodeados en el código.
+
+account:
+  broker: "Vantage"
+  currency: "USD"
+
+symbols:
+  primary: "XAUUSD"
+
+timeframes:
+  entry: "M5"
+  confirm: "M15"
+  micro: "M1"
+
+regime:
+  adx_period: 14
+  adx_trend_threshold: 25      # ADX > 25 => tendencia confirmada
+  adx_range_threshold: 20      # ADX < 20 => rango claro; entre ambos, zona de transición
+  atr_period: 14
+  bollinger_period: 20
+  bollinger_std: 2.0
+  volatility_lookback: 100     # velas usadas para clasificar ATR relativo en alta/media/baja
+
+sessions:
+  # horarios en GMT
+  london:
+    start: "08:00"
+    end: "11:00"
+  new_york:
+    start: "13:20"
+    end: "16:00"
+
+strategies:
+  trend_ema_adx:
+    enabled: true
+    ema_fast: 20
+    ema_mid: 50
+    ema_slow: 190
+    adx_min: 25
+    pullback_atr_mult: 0.5        # zona de pullback = EMA20 +/- (mult * ATR). Escala con volatilidad,
+                                    # a diferencia de un valor fijo en pips que se rompe si cambia el precio del oro.
+    stop_atr_mult: 1.5            # stop loss = precio de entrada -/+ (mult * ATR)
+    reward_risk_ratio: 2.0        # take profit = entrada +/- reward_risk_ratio * distancia al stop
+    risk_pct: 1.0
+
+  mean_reversion_ob_fvg:
+    enabled: true
+    adx_max: 20                    # solo opera si ADX < 20 (rango claro, no la zona de transición 20-25)
+    lookback_candles: 60            # velas escaneadas para buscar zonas OB/FVG vigentes
+    impulse_atr_mult: 1.5           # una vela cuenta como "impulso" si su cuerpo > mult * ATR (define Order Blocks)
+    zone_buffer_atr_mult: 0.15      # colchón del stop más allá del borde de la zona
+    min_reward_risk_ratio: 1.2      # descarta el setup si la reversión a la media no da al menos esta relación R:R
+    bollinger_period: 20
+    bollinger_std: 2.0
+    risk_pct: 1.0
+
+  liquidity_session:
+    enabled: true
+    sessions: ["london", "new_york"]
+    lookback_candles_for_liquidity: 20   # velas previas para definir el rango de referencia (máx/mín pre-sesión)
+    sweep_buffer_atr_mult: 0.15          # colchón del stop más allá de la mecha que barrió la liquidez
+    reward_risk_ratio: 2.0
+    risk_pct: 1.0
+
+  trend_zone_confluence:
+    # estrategia conservadora de alta convicción: solo opera cuando coinciden TRES señales
+    # independientes a la vez — régimen de tendencia (ADX), alineación de EMAs, y un rebote en
+    # zona Order Block/FVG sin mitigar a favor de la tendencia. Por diseño opera poco.
+    enabled: true
+    ema_fast: 20
+    ema_mid: 50
+    lookback_candles: 40           # velas escaneadas para buscar zonas OB/FVG vigentes
+    impulse_atr_mult: 1.5
+    zone_buffer_atr_mult: 0.15
+    reward_risk_ratio: 2.5         # R:R más generoso que las otras: menos trades, cada uno con más margen
+    risk_pct: 1.0
+
+  # Estrategias genéricas (independientes del activo, todo escalado por ATR). Desactivadas por
+  # defecto: NO forman parte del sistema de oro en vivo; se prueban con backtest/screen.py.
+  donchian_breakout:
+    enabled: false
+    channel_period: 48            # ruptura del máx/mín de las últimas 48 velas
+    trend_ema: 200
+    stop_atr_mult: 2.0
+    reward_risk_ratio: 2.0
+    risk_pct: 1.0
+
+  rsi_pullback:
+    enabled: false
+    rsi_period: 7
+    oversold: 20
+    overbought: 80
+    trend_ema: 200
+    stop_atr_mult: 1.5
+    reward_risk_ratio: 1.0
+    risk_pct: 1.0
+
+  bb_squeeze_breakout:
+    enabled: false
+    bb_period: 20
+    bb_std: 2.0
+    squeeze_lookback: 200
+    squeeze_percentile: 20
+    squeeze_recent_bars: 6
+    stop_atr_mult: 1.5
+    reward_risk_ratio: 2.0
+    risk_pct: 1.0
+
+  ny_range_breakout:
+    # "rompe y apoya": arma un rango con la volatilidad de apertura de NY, opera el RETEST del
+    # nivel roto (no el impulso inicial). Cada evento se divide en 2 señales — una mitad con TP
+    # a 1:1 (se cierra sola), otra "corredora" sin TP que se acumula día a día hasta que aparece
+    # una señal contraria de esta misma estrategia, que cierra TODAS las corredoras abiertas en
+    # el sentido opuesto al 100% (ver Orchestrator._close_opposite_positions).
+    enabled: true
+    session_open: "13:20"          # fallback legado (solo se usa en backtest, donde no hay reloj
+                                    # real con el que comparar la hora del bróker). En vivo, la
+                                    # apertura del rango se recalcula cada día contra la apertura
+                                    # REAL de Wall Street (9:30am NY, con su propio horario de
+                                    # verano) — ver NYRangeBreakoutStrategy._range_window.
+    minutes_before_open: 60        # inicio del rango: 1h antes de la apertura
+    minutes_after_open: 30         # fin del rango: 30min después de la apertura
+    max_lookforward_hours: 24      # ventana máxima para buscar la ruptura tras cerrar el rango
+    retest_window_minutes: 30      # default (NAS100) — si no hay retest dentro de estos minutos
+                                    # tras la ruptura, se descarta el setup (el "limit" se
+                                    # desactiva) en vez de esperar. Calibrado por barrido por
+                                    # instrumento (10-sep-2026, ver resumen-final.md): NAS100=30
+                                    # (óptimo, no tocar), SP500=45, US2000=45 — estos dos se
+                                    # pasan por CLI (--retest-window-minutes) en
+                                    # scripts/run_paper_index.py, no acá, porque este valor es
+                                    # por instrumento, no global. OJO: en SP500, 90-120min es una
+                                    # zona de peligro real (dispara el circuit breaker
+                                    # repetidamente), no solo un valor subóptimo.
+    reward_risk_ratio: 1.0         # 1:1 para la mitad que toma ganancia
+    # reparto de riesgo NO simétrico: validado en backtest (SP500, 180 días) que la mitad TP 1:1
+    # no aporta casi edge (+$8 en 120 trades, básicamente empate) mientras que la corredora sola
+    # generó +$109 de los +$117 totales — por eso se le da más peso a la corredora que a la TP1.
+    tp1_risk_pct: 0.3
+    runner_risk_pct: 0.7
+    max_runners: 5                 # techo de corredoras acumuladas por dirección
+
+risk:
+  risk_per_trade_pct: 1.0
+  daily_loss_limit_pct: 3.0
+  drawdown_circuit_breaker:
+    level_1_dd_pct: 5.0
+    level_1_size_multiplier: 0.75
+    level_2_dd_pct: 10.0
+    level_2_size_multiplier: 0.50
+    level_3_dd_pct: 15.0
+    level_3_action: "stop_all"   # detención total, requiere revisión manual
+  max_concurrent_trades_per_strategy: 1
+  max_concurrent_trades_total: 3
+  max_risk_overshoot_mult: 1.5   # si el lotaje mínimo del broker fuerza a arriesgar más de
+                                   # (risk_per_trade_pct * este múltiplo), se rechaza el trade.
+                                   # Probado empíricamente: subir el techo a un % absoluto más
+                                   # permisivo (2%) empeoró las 3 estrategias en backtest de 180
+                                   # días — los setups con stop muy amplio no son solo "más
+                                   # riesgosos", son de peor calidad. Este filtro funciona también
+                                   # como filtro de calidad, no solo de tamaño de cuenta.
+  conflict_resolution:
+    # si dos estrategias emiten señales opuestas al mismo tiempo, gana la señal de la estrategia
+    # indicada (identificada por su strategy_id, no por conteo de direcciones). Si la estrategia
+    # "ganadora" no participó de ese conflicto puntual, se bloquean todas las señales opuestas.
+    strong_trend_adx: 30
+    strong_trend_winner: "trend_ema_adx"
+    strong_range_adx: 15
+    strong_range_winner: "mean_reversion_ob_fvg"
+    # en zona intermedia (15-30), no se abre posición neta opuesta: se bloquean entre sí
+
+execution:
+  max_spread_points: 350        # spread máximo aceptable antes de entrar (en puntos, XAUUSD)
+  max_slippage_points: 50
+  max_reconnect_attempts: 5
+  reconnect_delay_seconds: 5
+  contract_size: 100            # onzas por lote estándar de XAUUSD
+  point_size: 0.01              # 1 punto = 0.01 USD en la cotización
+  volume_min: 0.01              # lotaje mínimo operable del broker (Vantage XAUUSD)
+  leverage: 500                 # el de la cuenta demo (Vantage). En real puede ser distinto
+                                  # (esta cuenta mostró 1:1000) — no afecta el riesgo en dólares
+                                  # de ningún trade, solo cuánto margen valida el risk manager en
+                                  # paper. MT5OrderExecutor usa el apalancamiento real de la
+                                  # cuenta activa (vía account_info), no este valor de config.
+  divergence_exit:               # usado por PaperExecutor para cerrar tramos sin TP fijo del
+                                  # modo exit_mode="divergence_3way" de ny_range_breakout (ver
+                                  # esa sección) — detección de divergencia de RSI, sin caja
+                                  # negra (src/regime/indicators.py: compute_rsi + detect_rsi_divergence)
+    rsi_period: 14
+    pivot_window: 3              # velas a cada lado para confirmar un pivote de precio (no repinta)
+    lookback: 60                 # velas hacia atrás donde buscar el pivote previo a comparar
+  magic_numbers:
+    trend_ema_adx: 100001
+    mean_reversion_ob_fvg: 100002
+    liquidity_session: 100003
+    trend_zone_confluence: 100004
+    ny_range_breakout: 100005
+
+mode: "paper"   # "paper" | "live"
+
+paper:
+  # $500 validado como capital mínimo recomendado (ver docs/resumen-final.md): con $250 el
+  # lotaje mínimo del broker (0.01) fuerza a arriesgar 3-6% por trade en vez del 1% objetivo,
+  # lo que en backtest de 180 días llevó al circuit breaker de -15% en ~2 meses. Con $500 el
+  # mismo sistema, sin tocar ningún otro parámetro, corrió los 180 días completos sin
+  # necesitar el freno (drawdown máximo observado: 12.10%).
+  starting_balance: 500.0
+  assumed_spread_points: 30     # usado por el replay histórico, que no tiene bid/ask real
+
+journal:
+  db_path: "data/journal.sqlite"
+  reports_dir: "reports/"
