@@ -1,0 +1,867 @@
+//@version=5
+indicator("Gold Reaction Zones v4.2 – SMC + Liquidez + Trade Levels",
+     shorttitle       = "GRZ v4.2 [XAUUSD]",
+     overlay          = true,
+     max_boxes_count  = 200,
+     max_lines_count  = 500,
+     max_labels_count = 300,
+     max_bars_back    = 1000)
+
+// ════════════════════════════════════════════════════════════
+//  NOVEDADES v4.2 (sobre v4.1)
+//  • Entrada por CONFIRMACIÓN (opcional): espera que el precio toque la zona y cierre una vela
+//    de reacción a favor; el stop va bajo el extremo que hizo en la zona (+ colchón ATR).
+//    En el backtest de 5 años (M15) fue lo único que cambió el signo del resultado.
+//  • Colchón ATR para el stop (contra las mechas que barren el SL y después sale el movimiento).
+//  • Un trade ACTIVO ya no se abandona cuando aparece otro setup (antes se sobrescribía y
+//    dejaba de avisar su SL/TP). Se puede volver al comportamiento viejo con un interruptor.
+//  • Confluencias honestas: con el filtro EMA activo, el punto de "tendencia" ya no se suma
+//    solo (siempre era ✓). Ahora se muestra sobre 4.
+//  • Puntuación mínima opcional para aceptar un setup.
+//  • Si en la misma vela se tocan TP2/TP3 y el break-even, cuenta el break-even (prudente).
+//  • Marca "⏱" en la vela donde el setup se CONFIRMÓ de verdad: el pivote se confirma
+//    `Longitud de Pivotes` velas después, así que lo dibujado hacia atrás no existía antes.
+// ════════════════════════════════════════════════════════════
+
+// ════════════════════════════════════════════════════════════
+//  INPUTS
+// ════════════════════════════════════════════════════════════
+g1 = "⚙️  Estructura de Mercado"
+swing_len    = input.int  (10,   "Longitud de Pivotes",   minval=3,    maxval=50,  group=g1)
+min_move_pct = input.float(0.30, "Impulso Mínimo (%)",    minval=0.05, maxval=5.0, step=0.05, group=g1)
+require_bos  = input.bool (true, "Exigir BOS en el impulso", group=g1,
+     tooltip="Alcista: el nuevo máximo debe superar el máximo anterior. Bajista: el nuevo mínimo debe perforar el mínimo anterior.")
+show_struct  = input.bool (true, "Mostrar BOS / CHoCH", group=g1)
+
+g5 = "🧭  Sesgo (EMA)"
+use_ema  = input.bool     (true, "Filtrar setups a favor de la EMA", group=g5)
+ema_len  = input.int      (50,   "Longitud EMA", minval=5, maxval=400, group=g5)
+ema_tf   = input.timeframe("60", "Temporalidad de la EMA (≥ la del gráfico)", group=g5)
+show_ema = input.bool     (true, "Mostrar EMA", group=g5)
+
+g2 = "📦  Zonas de Reacción"
+show_fib      = input.bool  (true,  "Golden Zone Fibonacci",               group=g2)
+show_ob       = input.bool  (true,  "Order Blocks",                        group=g2)
+ob_mode       = input.string("Mechas", "Rango del OB", options=["Mechas", "Cuerpo"], group=g2)
+show_fvg      = input.bool  (true,  "Fair Value Gaps (FVG)",               group=g2)
+fvg_max_track = input.int   (20,   "Máx. FVGs rastreados",    minval=5, maxval=40, group=g2)
+fvg_atr_mult  = input.float (0.20, "FVG Tamaño mínimo (× ATR)", minval=0.0, maxval=2.0, step=0.05, group=g2)
+zone_extend   = input.int   (40,   "Extensión de Zonas (barras)", minval=10, maxval=200, group=g2)
+
+g6 = "💧  Liquidez y Sesiones"
+tz          = input.string ("America/New_York", "Zona horaria de las sesiones", group=g6)
+show_asia   = input.bool   (true,  "Rango Asiático", group=g6)
+asia_sess   = input.session("1900-0300", "Sesión Asia", group=g6)
+show_kz     = input.bool   (false, "Sombrear Londres / NY", group=g6)
+lon_sess_in = input.session("0300-0600", "Sesión Londres", group=g6)
+ny_sess_in  = input.session("0830-1100", "Sesión Nueva York", group=g6)
+show_pd     = input.bool   (true,  "Máx/Mín del día anterior (PDH/PDL)", group=g6)
+show_sweeps = input.bool   (true,  "Marcar barridos de liquidez", group=g6)
+show_psy    = input.bool   (true,  "Números psicológicos", group=g6)
+psy_step    = input.float  (10.0,  "Paso del nivel psicológico ($)", minval=0.5, step=0.5, group=g6)
+psy_count   = input.int    (3,     "Niveles arriba/abajo", minval=1, maxval=10, group=g6)
+
+g4 = "🎯  Niveles de Trade (Entrada / SL / TPs)"
+show_trade = input.bool (true,  "Mostrar niveles de trade", group=g4)
+entry_type = input.string("Confirmación (vela de reacción)", "Tipo de entrada",
+     options=["Confirmación (vela de reacción)", "Límite en el Fib (original)"], group=g4,
+     tooltip="Límite: compra/vende directo en el nivel Fib (como v4.1). Confirmación: espera que el precio toque ese nivel y cierre una vela a favor que supere el máximo (largo) o mínimo (corto) de la vela anterior; entra al cierre de esa vela y el stop va más allá del extremo que hizo en la zona.")
+entry_fib  = input.float(0.618, "Entrada / zona en Fib (%)",  minval=0.382, maxval=0.786, step=0.001, group=g4,
+     tooltip="0.618 = agresiva | 0.705 = punto medio de la zona | 0.786 = conservadora. En modo Confirmación es el nivel que el precio debe tocar.")
+sl_fib     = input.float(1.0, "Stop Loss en Fib (%)", minval=0.786, maxval=1.0, step=0.001, group=g4,
+     tooltip="0.886 = debajo del OB | 1.0 = bajo el extremo del impulso. En modo Confirmación, si el precio llega aquí antes de confirmar, el setup se invalida.")
+sl_buf_atr = input.float(0.5, "Colchón del stop (× ATR)", minval=0.0, maxval=3.0, step=0.1, group=g4,
+     tooltip="Aleja el stop esta cantidad de ATR más allá del nivel, para que una mecha normal no lo toque. En modo Confirmación se usa un mínimo de 0.2 ATR.")
+min_score  = input.int  (0, "Confluencias mínimas para aceptar el setup", minval=0, maxval=5, group=g4)
+replace_active = input.bool(false, "Un setup nuevo reemplaza al trade activo (comportamiento v4.1)", group=g4)
+entry_mode    = input.string("Fija", "Modo de entrada (Límite)", options=["Fija", "50% si el impulso es fuerte"], group=g4,
+     tooltip="Solo en entrada Límite. Fija: siempre usa la 'Entrada en Fib'. La otra opción usa la entrada alternativa cuando el impulso supera el % indicado. Ojo: baja el R:R.")
+strong_pct    = input.float (1.5,  "Impulso fuerte desde (%)", minval=0.1, maxval=10.0, step=0.1, group=g4)
+alt_entry_fib = input.float (0.5,  "Entrada alternativa (Fib)", minval=0.382, maxval=0.786, step=0.001, group=g4)
+max_wait      = input.int   (60,   "Expirar sin entrada tras (velas, 0 = nunca)", minval=0, maxval=1000, group=g4)
+closed_mode   = input.string("Atenuar", "Setups cerrados", options=["Atenuar", "Ocultar", "Dejar igual"], group=g4,
+     tooltip="Qué hacer con los niveles cuando el setup expira, se invalida o toca SL / TP3 / BE.")
+show_tp1   = input.bool (true,  "TP1 – 100% (extremo del impulso)", group=g4)
+show_tp2   = input.bool (true,  "TP2 – 127.2% (extensión)",         group=g4)
+show_tp3   = input.bool (true,  "TP3 – 161.8% (extensión fuerte)",  group=g4)
+show_conf_mark = input.bool(true, "Marcar la vela donde se confirmó el setup (⏱)", group=g4)
+
+g3 = "🎨  Colores"
+col_fib      = input.color(color.new(color.gray,   65), "Golden Zone",          group=g3)
+col_ob_bull  = input.color(color.new(color.teal,   70), "OB Alcista",           group=g3)
+col_ob_bear  = input.color(color.new(color.orange, 70), "OB Bajista",           group=g3)
+col_fvg_bull = input.color(color.new(color.blue,   76), "FVG Alcista (activo)", group=g3)
+col_fvg_bear = input.color(color.new(color.purple, 76), "FVG Bajista (activo)", group=g3)
+
+is_conf_mode = entry_type == "Confirmación (vela de reacción)"
+
+// ════════════════════════════════════════════════════════════
+//  ATR + EMA DE SESGO (sin repintado)
+// ════════════════════════════════════════════════════════════
+atr14     = ta.atr(14)
+fvg_min_s = atr14 * fvg_atr_mult
+ema_htf   = request.security(syminfo.tickerid, ema_tf, ta.ema(close, ema_len)[1], lookahead = barmerge.lookahead_on)
+plot(show_ema ? ema_htf : na, "EMA sesgo", color.new(color.white, 35), 2)
+
+// ════════════════════════════════════════════════════════════
+//  FAIR VALUE GAPS + MITIGACIÓN
+// ════════════════════════════════════════════════════════════
+var box_arr  = array.new<box>  ()
+var top_arr  = array.new<float>()
+var bot_arr  = array.new<float>()
+var bull_arr = array.new<bool> ()
+var done_arr = array.new<bool> ()
+
+bull_fvg = low  > high[2]
+bear_fvg = high < low [2]
+
+f_push_fvg(float t_, float b_, bool is_bull) =>
+    box new_bx = na
+    if show_fvg
+        new_bx := box.new(left=bar_index-2, top=t_, right=bar_index + zone_extend, bottom=b_,
+             border_color=color.new(is_bull ? color.blue : color.purple, 40), bgcolor=is_bull ? col_fvg_bull : col_fvg_bear,
+             border_width=1, border_style=line.style_dotted,
+             text=is_bull ? "FVG ↑" : "FVG ↓", text_color=color.new(color.white, 10),
+             text_size=size.tiny, text_halign=text.align_left, text_valign=text.align_top)
+    array.push(box_arr, new_bx)
+    array.push(top_arr, t_)
+    array.push(bot_arr, b_)
+    array.push(bull_arr, is_bull)
+    array.push(done_arr, false)
+    if array.size(box_arr) > fvg_max_track
+        array.shift(box_arr)
+        array.shift(top_arr)
+        array.shift(bot_arr)
+        array.shift(bull_arr)
+        array.shift(done_arr)
+
+// Se rastrean siempre (las confluencias los usan); "show_fvg" solo controla si se dibujan.
+if bull_fvg and not bull_fvg[1] and (low - high[2]) >= fvg_min_s
+    f_push_fvg(low, high[2], true)
+if bear_fvg and not bear_fvg[1] and (low[2] - high) >= fvg_min_s
+    f_push_fvg(low[2], high, false)
+
+n_fvg = array.size(box_arr)
+if n_fvg > 0
+    for i = 0 to n_fvg - 1
+        if not array.get(done_arr, i)
+            ft      = array.get(top_arr,  i)
+            fb      = array.get(bot_arr,  i)
+            is_bull = array.get(bull_arr, i)
+            bx      = array.get(box_arr,  i)
+            mitigated = is_bull ? low <= fb : high >= ft
+            if mitigated
+                array.set(done_arr, i, true)
+                if not na(bx)
+                    box.set_bgcolor     (bx, color.new(is_bull ? color.blue : color.purple, 95))
+                    box.set_border_color(bx, color.new(color.gray, 88))
+                    box.set_text_color  (bx, color.new(color.gray, 82))
+
+f_fvg_overlap(float zt, float zb, bool want_bull) =>
+    found = false
+    nf = array.size(box_arr)
+    if nf > 0 and not na(zt)
+        for i = 0 to nf - 1
+            if not array.get(done_arr, i) and array.get(bull_arr, i) == want_bull
+                if array.get(top_arr, i) >= zb and array.get(bot_arr, i) <= zt
+                    found := true
+    found
+
+// ════════════════════════════════════════════════════════════
+//  SESIONES + RANGO ASIÁTICO
+// ════════════════════════════════════════════════════════════
+in_asia  = not na(time(timeframe.period, asia_sess, tz))
+asia_new = in_asia and not in_asia[1]
+asia_end = not in_asia and in_asia[1]
+
+var float a_hi = na
+var float a_lo = na
+var int   a_b  = na
+var float asia_hi = na      // último rango asiático completo
+var float asia_lo = na
+var bool  asia_hi_taken = false
+var bool  asia_lo_taken = false
+
+if asia_new
+    a_hi := high
+    a_lo := low
+    a_b  := bar_index
+else if in_asia and not na(a_hi)
+    a_hi := math.max(a_hi, high)
+    a_lo := math.min(a_lo, low)
+
+if asia_end and not na(a_hi)
+    asia_hi := a_hi
+    asia_lo := a_lo
+    asia_hi_taken := false
+    asia_lo_taken := false
+    if show_asia
+        box.new(left=a_b, top=asia_hi, right=bar_index - 1, bottom=asia_lo,
+             border_color=color.new(color.fuchsia, 50), bgcolor=color.new(color.fuchsia, 93),
+             border_width=1, text="Rango Asia", text_color=color.new(color.fuchsia, 20),
+             text_size=size.tiny, text_halign=text.align_left, text_valign=text.align_top)
+
+if not na(asia_hi) and not in_asia
+    if not asia_hi_taken and high > asia_hi
+        asia_hi_taken := true
+        if show_sweeps and close < asia_hi
+            label.new(x=bar_index, y=high, text="💧 Barrido Asia ↑",
+                 color=color.new(color.fuchsia, 30), textcolor=color.white,
+                 style=label.style_label_down, size=size.tiny)
+    if not asia_lo_taken and low < asia_lo
+        asia_lo_taken := true
+        if show_sweeps and close > asia_lo
+            label.new(x=bar_index, y=low, text="💧 Barrido Asia ↓",
+                 color=color.new(color.fuchsia, 30), textcolor=color.white,
+                 style=label.style_label_up, size=size.tiny)
+
+in_lon = not na(time(timeframe.period, lon_sess_in, tz))
+in_ny  = not na(time(timeframe.period, ny_sess_in,  tz))
+bgcolor(show_kz and in_lon ? color.new(color.yellow, 94) : na, title="Londres")
+bgcolor(show_kz and in_ny  ? color.new(color.orange, 94) : na, title="Nueva York")
+
+// ════════════════════════════════════════════════════════════
+//  PDH / PDL + BARRIDOS
+// ════════════════════════════════════════════════════════════
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead = barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1],  lookahead = barmerge.lookahead_on)
+new_day = ta.change(time("D")) != 0
+
+var bool pdh_taken = false
+var bool pdl_taken = false
+if new_day
+    pdh_taken := false
+    pdl_taken := false
+
+if not na(pdh) and not pdh_taken and high > pdh
+    pdh_taken := true
+    if show_sweeps and close < pdh
+        label.new(x=bar_index, y=high, text="💧 Barrido PDH",
+             color=color.new(color.red, 30), textcolor=color.white,
+             style=label.style_label_down, size=size.tiny)
+if not na(pdl) and not pdl_taken and low < pdl
+    pdl_taken := true
+    if show_sweeps and close > pdl
+        label.new(x=bar_index, y=low, text="💧 Barrido PDL",
+             color=color.new(color.green, 30), textcolor=color.white,
+             style=label.style_label_up, size=size.tiny)
+
+plot(show_pd ? pdh : na, "PDH", color.new(color.red,   45), 1, plot.style_stepline)
+plot(show_pd ? pdl : na, "PDL", color.new(color.green, 45), 1, plot.style_stepline)
+
+// ════════════════════════════════════════════════════════════
+//  PIVOTES + ESTRUCTURA (BOS / CHoCH)
+// ════════════════════════════════════════════════════════════
+ph = ta.pivothigh(swing_len, swing_len)
+pl = ta.pivotlow (swing_len, swing_len)
+
+var float last_ph   = na
+var float prev_ph   = na
+var int   last_ph_b = na
+var float last_pl   = na
+var float prev_pl   = na
+var int   last_pl_b = na
+var bool  ph_broken = true
+var bool  pl_broken = true
+var int   trend     = 0     // 1 alcista, -1 bajista, 0 indefinido
+
+if not na(ph)
+    prev_ph   := last_ph
+    last_ph   := ph
+    last_ph_b := bar_index - swing_len
+    ph_broken := false
+
+if not na(pl)
+    prev_pl   := last_pl
+    last_pl   := pl
+    last_pl_b := bar_index - swing_len
+    pl_broken := false
+
+if not ph_broken and not na(last_ph) and close > last_ph
+    ph_broken := true
+    is_choch = trend == -1
+    trend := 1
+    if show_struct
+        line.new(x1=last_ph_b, y1=last_ph, x2=bar_index, y2=last_ph,
+             color=color.new(color.lime, 30), width=1, style=line.style_dashed)
+        label.new(x=math.round((last_ph_b + bar_index) / 2), y=last_ph,
+             text=is_choch ? "CHoCH" : "BOS", color=color.new(color.black, 100),
+             textcolor=color.new(color.lime, 10), style=label.style_label_down, size=size.tiny)
+
+if not pl_broken and not na(last_pl) and close < last_pl
+    pl_broken := true
+    is_choch = trend == 1
+    trend := -1
+    if show_struct
+        line.new(x1=last_pl_b, y1=last_pl, x2=bar_index, y2=last_pl,
+             color=color.new(color.red, 30), width=1, style=line.style_dashed)
+        label.new(x=math.round((last_pl_b + bar_index) / 2), y=last_pl,
+             text=is_choch ? "CHoCH" : "BOS", color=color.new(color.black, 100),
+             textcolor=color.new(color.red, 10), style=label.style_label_up, size=size.tiny)
+
+// ════════════════════════════════════════════════════════════
+//  MÁQUINA DE ESTADO – ÚLTIMOS DOS PIVOTES
+// ════════════════════════════════════════════════════════════
+var float p1_p = na
+var int   p1_b = na
+var bool  p1_h = na
+var float p2_p = na
+var int   p2_b = na
+var bool  p2_h = na
+
+if not na(ph) or not na(pl)
+    p1_p := p2_p
+    p1_b := p2_b
+    p1_h := p2_h
+    if not na(ph)
+        p2_p := ph
+        p2_b := bar_index - swing_len
+        p2_h := true
+    else
+        p2_p := pl
+        p2_b := bar_index - swing_len
+        p2_h := false
+
+// ════════════════════════════════════════════════════════════
+//  DETECCIÓN DE IMPULSO (con BOS y filtro EMA)
+// ════════════════════════════════════════════════════════════
+new_pivot     = not na(ph) or not na(pl)
+valid_pair    = not na(p1_p) and not na(p2_p) and (p1_h != p2_h)
+impulse_pct   = valid_pair ? math.abs(p2_p - p1_p) / p1_p * 100.0 : 0.0
+valid_impulse = new_pivot and valid_pair and (impulse_pct >= min_move_pct)
+
+bos_ok_bull   = not require_bos or (not na(prev_ph) and p2_p > prev_ph)
+bos_ok_bear   = not require_bos or (not na(prev_pl) and p2_p < prev_pl)
+ema_ok_bull   = not use_ema or na(ema_htf) or close > ema_htf
+ema_ok_bear   = not use_ema or na(ema_htf) or close < ema_htf
+
+bull_cand = valid_impulse and (not p1_h) and p2_h and bos_ok_bull and ema_ok_bull
+bear_cand = valid_impulse and p1_h and (not p2_h) and bos_ok_bear and ema_ok_bear
+cand      = bull_cand or bear_cand
+
+// ── Candidato: niveles, OB, liquidez y confluencias ANTES de aceptarlo
+float c_il = na
+int   c_il_b = na
+float c_ih = na
+int   c_ih_b = na
+float c_ob_t = na
+float c_ob_b = na
+int   c_ob_i = na
+bool  c_liq = false
+int   c_score = 0
+
+if cand
+    c_il   := bull_cand ? p1_p : p2_p
+    c_il_b := bull_cand ? p1_b : p2_b
+    c_ih   := bull_cand ? p2_p : p1_p
+    c_ih_b := bull_cand ? p2_b : p1_b
+    // Order Block: última vela contraria antes del desplazamiento
+    o_b   = bull_cand ? c_il_b : c_ih_b
+    e_b   = bull_cand ? c_ih_b : c_il_b
+    from_ = math.max(o_b - 2, 0)
+    span  = math.min(e_b - from_, 300)
+    for k = 0 to span
+        off = bar_index - (from_ + k)
+        o = open[off]
+        c = close[off]
+        opp = bull_cand ? c < o : c > o
+        if opp
+            c_ob_t := ob_mode == "Mechas" ? high[off] : math.max(o, c)
+            c_ob_b := ob_mode == "Mechas" ? low[off]  : math.min(o, c)
+            c_ob_i := from_ + k
+        else if not na(c_ob_i) and (bull_cand ? c > c_ob_t : c < c_ob_b)
+            break
+    if na(c_ob_i)
+        off0 = bar_index - o_b
+        c_ob_t := math.max(open[off0], close[off0])
+        c_ob_b := math.min(open[off0], close[off0])
+        c_ob_i := o_b
+    c_liq := bull_cand ?
+         ((not na(asia_lo) and c_il < asia_lo) or (not na(pdl) and c_il < pdl)) :
+         ((not na(asia_hi) and c_ih > asia_hi) or (not na(pdh) and c_ih > pdh))
+    c_rng = c_ih - c_il
+    c618 = bull_cand ? c_ih - 0.618 * c_rng : c_il + 0.618 * c_rng
+    c786 = bull_cand ? c_ih - 0.786 * c_rng : c_il + 0.786 * c_rng
+    c_gzt = math.max(c618, c786)
+    c_gzb = math.min(c618, c786)
+    c_conf_ob  = c_ob_t >= c_gzb and c_ob_b <= c_gzt
+    c_conf_fvg = f_fvg_overlap(c_gzt, c_gzb, bull_cand)
+    c_conf_psy = math.floor(c_gzt / psy_step) * psy_step >= c_gzb
+    c_trend    = not use_ema and not na(ema_htf) and (bull_cand ? close > ema_htf : close < ema_htf)
+    c_score := (c_conf_ob ? 1 : 0) + (c_conf_fvg ? 1 : 0) + (c_conf_psy ? 1 : 0) + (c_liq ? 1 : 0) + (c_trend ? 1 : 0)
+
+// estado del trade (declarado aquí porque decide si se acepta un setup nuevo)
+//  0 esperando retroceso | 9 zona tocada, esperando confirmación | 1 activo | 2 SL
+//  3 TP1 (SL→BE) | 4 TP2 | 5 TP3 | 6 expirado (sin retroceso) | 7 BE | 8 expirado (tiempo)
+//  10 invalidado (llegó al stop sin confirmar)
+var int st = -1
+trade_open = st == 1 or st == 3 or st == 4
+new_setup  = cand and c_score >= min_score and (replace_active or not trade_open)
+
+var float ih     = na
+var int   ih_b   = na
+var float il     = na
+var int   il_b   = na
+var bool  i_bull = na
+var float imp_pct = na
+
+var float ob_t  = na
+var float ob_bt = na
+var int   ob_bi = na
+var bool  liq_taken = false
+var float eff_entry_fib = na
+var int   setup_bar     = na
+var int   score_setup   = na
+
+if new_setup
+    il := c_il
+    il_b := c_il_b
+    ih := c_ih
+    ih_b := c_ih_b
+    i_bull := bull_cand
+    imp_pct := impulse_pct
+    eff_entry_fib := is_conf_mode or entry_mode == "Fija" ? entry_fib : (impulse_pct >= strong_pct ? alt_entry_fib : entry_fib)
+    setup_bar := bar_index
+    ob_t := c_ob_t
+    ob_bt := c_ob_b
+    ob_bi := c_ob_i
+    liq_taken := c_liq
+    score_setup := c_score
+
+// ════════════════════════════════════════════════════════════
+//  NIVELES FIBONACCI (retroceso + extensión)
+// ════════════════════════════════════════════════════════════
+var float f382  = na
+var float f500  = na
+var float f618  = na
+var float f786  = na
+var float f886  = na
+var float f100  = na
+var float f1272 = na
+var float f1618 = na
+var float f_entry = na     // nivel de la orden (Límite) o nivel a tocar (Confirmación)
+var float f_sl    = na     // stop (en Confirmación: nivel de invalidación hasta confirmar)
+var float z_ext   = na     // extremo alcanzado dentro de la zona (Confirmación)
+
+if new_setup
+    rng = ih - il
+    buf = sl_buf_atr * atr14
+    if i_bull
+        f382  := ih - 0.382 * rng
+        f500  := ih - 0.500 * rng
+        f618  := ih - 0.618 * rng
+        f786  := ih - 0.786 * rng
+        f886  := ih - 0.886 * rng
+        f100  := ih
+        f1272 := il + 1.272 * rng
+        f1618 := il + 1.618 * rng
+        f_entry := ih - eff_entry_fib * rng
+        f_sl    := ih - sl_fib * rng - buf
+    else
+        f382  := il + 0.382 * rng
+        f500  := il + 0.500 * rng
+        f618  := il + 0.618 * rng
+        f786  := il + 0.786 * rng
+        f886  := il + 0.886 * rng
+        f100  := il
+        f1272 := ih - 1.272 * rng
+        f1618 := ih - 1.618 * rng
+        f_entry := il + eff_entry_fib * rng
+        f_sl    := il + sl_fib * rng + buf
+    z_ext := na
+
+// ════════════════════════════════════════════════════════════
+//  R:R DINÁMICO
+// ════════════════════════════════════════════════════════════
+riesgo  = not na(f_entry) and not na(f_sl)  ? math.abs(f_entry - f_sl)  : na
+reward1 = not na(f_entry) and not na(f100)  ? math.abs(f100  - f_entry) : na
+reward2 = not na(f_entry) and not na(f1272) ? math.abs(f1272 - f_entry) : na
+reward3 = not na(f_entry) and not na(f1618) ? math.abs(f1618 - f_entry) : na
+
+rr1 = not na(riesgo) and riesgo > 0 and not na(reward1) ? reward1 / riesgo : na
+rr2 = not na(riesgo) and riesgo > 0 and not na(reward2) ? reward2 / riesgo : na
+rr3 = not na(riesgo) and riesgo > 0 and not na(reward3) ? reward3 / riesgo : na
+
+pct_tp1 = not na(f_entry) and not na(f100)  and f_entry > 0 ? math.abs(f100  - f_entry) / f_entry * 100 : na
+pct_tp2 = not na(f_entry) and not na(f1272) and f_entry > 0 ? math.abs(f1272 - f_entry) / f_entry * 100 : na
+pct_tp3 = not na(f_entry) and not na(f1618) and f_entry > 0 ? math.abs(f1618 - f_entry) / f_entry * 100 : na
+pct_sl  = not na(f_entry) and not na(f_sl)  and f_entry > 0 ? math.abs(f_sl  - f_entry) / f_entry * 100 : na
+
+// ════════════════════════════════════════════════════════════
+//  CONFLUENCIAS (sobre 4 con filtro EMA, sobre 5 sin él)
+// ════════════════════════════════════════════════════════════
+score_max = use_ema ? 4 : 5
+gz_top_p = not na(f618) and not na(f786) ? math.max(f618, f786) : na
+gz_bot_p = not na(f618) and not na(f786) ? math.min(f618, f786) : na
+
+conf_ob  = not na(ob_t) and not na(gz_top_p) and ob_t >= gz_bot_p and ob_bt <= gz_top_p
+conf_fvg = f_fvg_overlap(gz_top_p, gz_bot_p, na(i_bull) ? true : i_bull)
+conf_psy = not na(gz_top_p) and math.floor(gz_top_p / psy_step) * psy_step >= gz_bot_p
+trend_al = not use_ema and not na(ema_htf) and (i_bull ? close > ema_htf : close < ema_htf)
+
+score = (conf_ob ? 1 : 0) + (conf_fvg ? 1 : 0) + (conf_psy ? 1 : 0) + (liq_taken ? 1 : 0) + (trend_al ? 1 : 0)
+
+// ════════════════════════════════════════════════════════════
+//  DIBUJO PRINCIPAL
+// ════════════════════════════════════════════════════════════
+var line  ln_imp   = na
+var line  ln_50    = na
+var line  ln_entry = na
+var line  ln_sl    = na
+var line  ln_tp1   = na
+var line  ln_tp2   = na
+var line  ln_tp3   = na
+var box   bx_fib   = na
+var box   bx_ob    = na
+var box   bx_risk  = na
+var box   bx_rew1  = na
+var label lb_dir   = na
+var label lb_entry = na
+var label lb_sl    = na
+var label lb_tp1   = na
+var label lb_tp2   = na
+var label lb_tp3   = na
+
+f_entry_txt(bool entered) =>
+    is_conf_mode ? (entered ? "📌 ENTRADA (confirmada)\n" + str.tostring(math.round(f_entry, 2)) : "👀 ZONA " + str.tostring(math.round(eff_entry_fib * 100, 1)) + "%  (esperar vela de reacción)\n" + str.tostring(math.round(f_entry, 2))) : "📌 ENTRADA  " + str.tostring(math.round(eff_entry_fib * 100, 1)) + "%\n" + str.tostring(math.round(f_entry, 2))
+
+if new_setup
+    line.delete (ln_imp)
+    line.delete (ln_50)
+    line.delete (ln_entry)
+    line.delete (ln_sl)
+    line.delete (ln_tp1)
+    line.delete (ln_tp2)
+    line.delete (ln_tp3)
+    box.delete  (bx_fib)
+    box.delete  (bx_ob)
+    box.delete  (bx_risk)
+    box.delete  (bx_rew1)
+    label.delete(lb_dir)
+    label.delete(lb_entry)
+    label.delete(lb_sl)
+    label.delete(lb_tp1)
+    label.delete(lb_tp2)
+    label.delete(lb_tp3)
+
+    rb    = bar_index + zone_extend
+    rb_l  = bar_index + zone_extend + 15
+    start = math.max(ih_b, il_b)
+    i_col = i_bull ? color.new(color.lime, 20) : color.new(color.red, 20)
+
+    ln_imp := line.new(x1=il_b, y1=il, x2=ih_b, y2=ih, color=i_col, width=2)
+
+    if show_conf_mark
+        label.new(x=bar_index, y=i_bull ? low : high, text="⏱",
+             color=color.new(color.black, 100), textcolor=i_col,
+             style=i_bull ? label.style_label_up : label.style_label_down, size=size.small,
+             tooltip="El setup se confirmó en esta vela (" + str.tostring(swing_len) + " velas después del pivote). Antes de aquí no existía.")
+
+    if not na(f500)
+        ln_50 := line.new(x1=start, y1=f500, x2=rb, y2=f500,
+             color=color.new(color.gray, 40), width=1, style=line.style_dashed)
+
+    if show_fib and not na(gz_top_p)
+        strong  = score >= 3
+        brd_col = strong ? color.new(color.yellow, 10) : color.new(color.gray, 30)
+        gz_txt  = "⭐ Golden Zone 61.8–78.6%  |  Confluencias " + str.tostring(score) + "/" + str.tostring(score_max)
+        bx_fib  := box.new(left=start, top=gz_top_p, right=rb, bottom=gz_bot_p,
+             border_color=brd_col, bgcolor=col_fib,
+             border_width=strong ? 2 : 1, border_style=line.style_dashed,
+             text=gz_txt, text_color=color.new(color.white, 10),
+             text_size=size.small, text_halign=text.align_left, text_valign=text.align_top)
+
+    if show_ob and not na(ob_t)
+        bx_ob := box.new(left=ob_bi, top=ob_t, right=rb, bottom=ob_bt,
+             border_color=i_bull ? color.new(color.teal, 20) : color.new(color.orange, 20),
+             bgcolor=i_bull ? col_ob_bull : col_ob_bear,
+             border_width=1, border_style=line.style_dotted,
+             text=i_bull ? "🟢 OB Alcista" : "🔴 OB Bajista", text_color=color.new(color.white, 10),
+             text_size=size.small, text_halign=text.align_left, text_valign=text.align_top)
+
+    lb_dir := label.new(x=i_bull ? ih_b : il_b, y=i_bull ? ih : il,
+         text=(i_bull ? "▲ Impulso  +" : "▼ Impulso  -") + str.tostring(math.round(imp_pct, 1)) + "%" + (liq_taken ? "  💧" : ""),
+         color=i_col, textcolor=color.white,
+         style=i_bull ? label.style_label_down : label.style_label_up, size=size.small)
+
+    if show_trade and not na(f_entry)
+        if not na(f_sl)
+            bx_risk := box.new(left=start, top=i_bull ? f_entry : f_sl, right=rb, bottom=i_bull ? f_sl : f_entry,
+                 border_color=color.new(color.red, 60), bgcolor=color.new(color.red, 88), border_width=0)
+        if show_tp1 and not na(f100)
+            bx_rew1 := box.new(left=start, top=i_bull ? f100 : f_entry, right=rb, bottom=i_bull ? f_entry : f100,
+                 border_color=color.new(color.green, 60), bgcolor=color.new(color.green, 90), border_width=0)
+
+        ln_entry := line.new(x1=start, y1=f_entry, x2=rb, y2=f_entry,
+             color=color.new(color.aqua, 20), width=2, style=is_conf_mode ? line.style_dashed : line.style_solid)
+        lb_entry := label.new(x=rb_l, y=f_entry, text=f_entry_txt(false),
+             color=color.new(color.aqua, 20), textcolor=color.white,
+             style=label.style_label_left, size=size.small)
+
+        if not na(f_sl)
+            ln_sl := line.new(x1=start, y1=f_sl, x2=rb, y2=f_sl,
+                 color=color.new(color.red, 20), width=1, style=line.style_dashed)
+            lb_sl := label.new(x=rb_l, y=f_sl,
+                 text=(is_conf_mode ? "❌ INVALIDA  -" : "🛑 STOP  -") + str.tostring(math.round(pct_sl, 2)) + "%  (" + str.tostring(math.round(f_sl, 2)) + ")",
+                 color=color.new(color.red, 20), textcolor=color.white,
+                 style=label.style_label_left, size=size.small)
+
+        if show_tp1 and not na(f100)
+            ln_tp1 := line.new(x1=start, y1=f100, x2=rb, y2=f100,
+                 color=color.new(color.lime, 20), width=2, style=line.style_solid)
+            lb_tp1 := label.new(x=rb_l, y=f100,
+                 text="🎯 TP1  +" + str.tostring(math.round(pct_tp1, 2)) + "%  R:R " + str.tostring(math.round(rr1, 1)) + ":1\n" + str.tostring(math.round(f100, 2)),
+                 color=color.new(color.lime, 20), textcolor=color.white,
+                 style=label.style_label_left, size=size.small)
+
+        if show_tp2 and not na(f1272)
+            ln_tp2 := line.new(x1=start, y1=f1272, x2=rb, y2=f1272,
+                 color=color.new(color.green, 30), width=1, style=line.style_dashed)
+            lb_tp2 := label.new(x=rb_l, y=f1272,
+                 text="🎯 TP2  +" + str.tostring(math.round(pct_tp2, 2)) + "%  R:R " + str.tostring(math.round(rr2, 1)) + ":1\n" + str.tostring(math.round(f1272, 2)),
+                 color=color.new(color.green, 30), textcolor=color.white,
+                 style=label.style_label_left, size=size.small)
+
+        if show_tp3 and not na(f1618)
+            ln_tp3 := line.new(x1=start, y1=f1618, x2=rb, y2=f1618,
+                 color=color.new(color.yellow, 30), width=1, style=line.style_dotted)
+            lb_tp3 := label.new(x=rb_l, y=f1618,
+                 text="🎯 TP3  +" + str.tostring(math.round(pct_tp3, 2)) + "%  R:R " + str.tostring(math.round(rr3, 1)) + ":1\n" + str.tostring(math.round(f1618, 2)),
+                 color=color.new(color.yellow, 30), textcolor=color.white,
+                 style=label.style_label_left, size=size.small)
+
+// ════════════════════════════════════════════════════════════
+//  ESTADO DEL TRADE + ALERTAS
+// ════════════════════════════════════════════════════════════
+f_st_txt(int s) =>
+    s == 0 ? (is_conf_mode ? "⏳ Esperando que toque la zona" : "⏳ Esperando retroceso") :
+     s == 9 ? "👀 En zona: esperando vela de reacción" :
+     s == 1 ? "🟦 Activo" :
+     s == 2 ? "🛑 Stop tocado" :
+     s == 3 ? "🎯 TP1 (SL a BE)" :
+     s == 4 ? "🎯 TP2" :
+     s == 5 ? "🏆 TP3" :
+     s == 6 ? "⌛ Expirado (sin retroceso)" :
+     s == 7 ? "⚖️ Cerrado en BE" :
+     s == 8 ? "⌛ Expirado (tiempo)" :
+     s == 10 ? "❌ Invalidado (rompió sin confirmar)" : "—"
+
+f_is_closed(int s) => s == 2 or s == 5 or s == 6 or s == 7 or s == 8 or s == 10
+
+st_prev = st
+bool confirmed_now = false      // en esta vela se confirmó la entrada (modo Confirmación)
+
+if new_setup
+    st := 0
+else if st >= 0 and not na(f_entry) and not na(f_sl)
+    hit_e  = i_bull ? low  <= f_entry : high >= f_entry
+    hit_sl = i_bull ? low  <= f_sl    : high >= f_sl
+    hit_1  = i_bull ? high >= f100    : low  <= f100
+    hit_2  = i_bull ? high >= f1272   : low  <= f1272
+    hit_3  = i_bull ? high >= f1618   : low  <= f1618
+    timed_out = max_wait > 0 and not na(setup_bar) and bar_index - setup_bar >= max_wait
+    if st == 0
+        if is_conf_mode
+            if hit_sl
+                st := 10
+            else if hit_e
+                st := 9
+                z_ext := i_bull ? low : high
+            else if hit_1
+                st := 6
+            else if timed_out
+                st := 8
+        else
+            if hit_e
+                st := hit_sl ? 2 : 1
+            else if hit_1
+                st := 6
+            else if timed_out
+                st := 8
+    if st == 9
+        if st_prev == 9 and hit_sl
+            st := 10
+        else
+            z_ext := i_bull ? math.min(z_ext, low) : math.max(z_ext, high)
+            reaction = i_bull ? (close > open and close > high[1]) : (close < open and close < low[1])
+            if reaction
+                buf_c = math.max(sl_buf_atr, 0.2) * atr14
+                f_entry := close
+                f_sl    := i_bull ? z_ext - buf_c : z_ext + buf_c
+                st := 1
+                confirmed_now := true
+            else if timed_out
+                st := 8
+    if st_prev == 1 and st == 1
+        if hit_sl
+            st := 2
+        else if hit_1
+            st := 3
+    else if st == 3
+        if hit_e
+            st := 7
+        else if hit_2
+            st := 4
+    else if st == 4
+        if hit_e
+            st := 7
+        else if hit_3
+            st := 5
+
+// ── Al confirmar, mover entrada/stop dibujados a los niveles reales
+if confirmed_now
+    if not na(ln_entry)
+        line.set_y1(ln_entry, f_entry)
+        line.set_y2(ln_entry, f_entry)
+        line.set_style(ln_entry, line.style_solid)
+    if not na(lb_entry)
+        label.set_y(lb_entry, f_entry)
+        label.set_text(lb_entry, f_entry_txt(true))
+    if not na(ln_sl)
+        line.set_y1(ln_sl, f_sl)
+        line.set_y2(ln_sl, f_sl)
+    if not na(lb_sl)
+        label.set_y(lb_sl, f_sl)
+        label.set_text(lb_sl, "🛑 STOP  -" + str.tostring(math.round(math.abs(f_sl - f_entry) / f_entry * 100, 2)) + "%  (" + str.tostring(math.round(f_sl, 2)) + ")")
+    if not na(bx_risk)
+        box.set_top(bx_risk, i_bull ? f_entry : f_sl)
+        box.set_bottom(bx_risk, i_bull ? f_sl : f_entry)
+    if not na(bx_rew1)
+        box.set_top(bx_rew1, i_bull ? f100 : f_entry)
+        box.set_bottom(bx_rew1, i_bull ? f_entry : f100)
+    label.new(x=bar_index, y=i_bull ? low : high, text=i_bull ? "▲ ENTRA" : "▼ ENTRA",
+         color=i_bull ? color.new(color.lime, 20) : color.new(color.red, 20), textcolor=color.white,
+         style=i_bull ? label.style_label_up : label.style_label_down, size=size.small)
+
+// ── Atenuar / ocultar los niveles cuando el setup se cierra
+if not new_setup and st != st_prev and f_is_closed(st) and closed_mode != "Dejar igual"
+    lns  = array.from(ln_50, ln_entry, ln_sl, ln_tp1, ln_tp2, ln_tp3)
+    bxs  = array.from(bx_fib, bx_ob, bx_risk, bx_rew1)
+    lbs  = array.from(lb_entry, lb_sl, lb_tp1, lb_tp2, lb_tp3)
+    if closed_mode == "Ocultar"
+        line.delete(ln_imp)
+        label.delete(lb_dir)
+        for x in lns
+            line.delete(x)
+        for x in bxs
+            box.delete(x)
+        for x in lbs
+            label.delete(x)
+    else
+        if not na(ln_imp)
+            line.set_color(ln_imp, color.new(color.gray, 70))
+        if not na(lb_dir)
+            label.set_color(lb_dir, color.new(color.gray, 75))
+            label.set_textcolor(lb_dir, color.new(color.gray, 45))
+        for x in lns
+            if not na(x)
+                line.set_color(x, color.new(color.gray, 80))
+                line.set_x2(x, bar_index)
+        for x in bxs
+            if not na(x)
+                box.set_bgcolor(x, color.new(color.gray, 95))
+                box.set_border_color(x, color.new(color.gray, 82))
+                box.set_text_color(x, color.new(color.gray, 60))
+                box.set_right(x, bar_index)
+        for x in lbs
+            if not na(x)
+                label.set_color(x, color.new(color.gray, 82))
+                label.set_textcolor(x, color.new(color.gray, 50))
+                label.set_x(x, bar_index + 2)
+        if not na(bx_fib)
+            box.set_text(bx_fib, "Golden Zone · " + f_st_txt(st))
+
+if (new_setup or st != st_prev) and st >= 0 and not na(f_entry)
+    msg = syminfo.ticker + " | GRZ v4.2 | " + (i_bull ? "LARGO" : "CORTO") + " | " + f_st_txt(st) +
+         " | Entrada " + str.tostring(f_entry, format.mintick) +
+         " | SL " + str.tostring(f_sl, format.mintick) +
+         " | TP1 " + str.tostring(f100, format.mintick) +
+         " | TP3 " + str.tostring(f1618, format.mintick) +
+         " | Confluencias " + str.tostring(score) + "/" + str.tostring(score_max)
+    alert(msg, alert.freq_once_per_bar_close)
+
+// ════════════════════════════════════════════════════════════
+//  NÚMEROS PSICOLÓGICOS
+// ════════════════════════════════════════════════════════════
+var array<line> psy_lines = array.new<line>()
+if barstate.islast
+    for l in psy_lines
+        line.delete(l)
+    array.clear(psy_lines)
+    if show_psy
+        base = math.round(close / psy_step) * psy_step
+        for j = -psy_count to psy_count
+            lvl = base + j * psy_step
+            array.push(psy_lines, line.new(x1=bar_index - 1, y1=lvl, x2=bar_index, y2=lvl,
+                 color=color.new(color.gray, 70), width=1, style=line.style_dotted, extend=extend.both))
+
+// ════════════════════════════════════════════════════════════
+//  PLOTS FIBONACCI
+// ════════════════════════════════════════════════════════════
+plot(show_fib ? f618 : na, "Fib 61.8%", color.new(color.orange, 25), 1, plot.style_linebr)
+plot(show_fib ? f786 : na, "Fib 78.6%", color.new(color.yellow, 25), 1, plot.style_linebr)
+plot(show_fib ? f500 : na, "Fib 50.0%", color.new(color.gray,   45), 1, plot.style_linebr)
+plot(show_fib ? f382 : na, "Fib 38.2%", color.new(color.blue,   40), 1, plot.style_linebr)
+
+// ════════════════════════════════════════════════════════════
+//  TABLA RESUMEN
+// ════════════════════════════════════════════════════════════
+f_chk(bool b) => b ? "✓" : "✗"
+
+var table t_trade = table.new(position.bottom_right, 2, 12,
+     bgcolor=color.new(color.black, 72),
+     border_color=color.new(color.gray, 55), border_width=1,
+     frame_color =color.new(color.gray, 55), frame_width =1)
+
+if barstate.islast and show_trade and not na(f_entry)
+    closed  = f_is_closed(st)
+    dir_txt = (i_bull ? "▲ ALCISTA" : "▼ BAJISTA") + (closed ? "  (cerrado)" : "")
+    dir_col = closed ? color.new(color.gray, 40) : i_bull ? color.new(color.lime, 20) : color.new(color.red, 20)
+    lbl_c   = color.new(color.gray, 20)
+
+    table.cell(t_trade, 0, 0, "🎯  SETUP " + dir_txt, text_color=color.white, text_size=size.small,
+         bgcolor=dir_col, text_halign=text.align_center)
+    table.merge_cells(t_trade, 0, 0, 1, 0)
+
+    bias_txt = na(ema_htf) ? "—" : close > ema_htf ? "Alcista (sobre EMA " + str.tostring(ema_len) + ")" : "Bajista (bajo EMA " + str.tostring(ema_len) + ")"
+    table.cell(t_trade, 0, 1, "🧭 Sesgo " + ema_tf, text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 1, bias_txt, text_color=color.white, text_size=size.tiny)
+
+    table.cell(t_trade, 0, 2, "⚡ Impulso", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 2, str.tostring(math.round(imp_pct, 2)) + "%", text_color=color.white, text_size=size.tiny)
+
+    ent_lbl = is_conf_mode ? (st == 0 or st == 9 ? "👀 Zona " : "📌 Entrada ") : "📌 Entrada "
+    table.cell(t_trade, 0, 3, ent_lbl + str.tostring(math.round(eff_entry_fib * 100, 1)) + "%", text_color=color.new(color.aqua, 20), text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 3, str.tostring(math.round(f_entry, 2)), text_color=color.new(color.aqua, 10), text_size=size.tiny)
+
+    sl_str = not na(f_sl) ? str.tostring(math.round(f_sl, 2)) + "  (-" + str.tostring(math.round(pct_sl, 2)) + "%)" : "—"
+    table.cell(t_trade, 0, 4, is_conf_mode and (st == 0 or st == 9) ? "❌ Invalida" : "🛑 Stop Loss", text_color=color.new(color.red, 20), text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 4, sl_str, text_color=color.new(color.red, 10), text_size=size.tiny)
+
+    tp1_str = not na(f100) ? str.tostring(math.round(f100, 2)) + "  (+" + str.tostring(math.round(pct_tp1, 2)) + "%)  R:R " + str.tostring(math.round(rr1, 1)) + ":1" : "—"
+    table.cell(t_trade, 0, 5, "🎯 TP1  100%", text_color=color.new(color.lime, 20), text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 5, tp1_str, text_color=color.new(color.lime, 10), text_size=size.tiny)
+
+    tp2_str = not na(f1272) ? str.tostring(math.round(f1272, 2)) + "  (+" + str.tostring(math.round(pct_tp2, 2)) + "%)  R:R " + str.tostring(math.round(rr2, 1)) + ":1" : "—"
+    table.cell(t_trade, 0, 6, "🎯 TP2  127.2%", text_color=color.new(color.green, 20), text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 6, tp2_str, text_color=color.new(color.green, 10), text_size=size.tiny)
+
+    tp3_str = not na(f1618) ? str.tostring(math.round(f1618, 2)) + "  (+" + str.tostring(math.round(pct_tp3, 2)) + "%)  R:R " + str.tostring(math.round(rr3, 1)) + ":1" : "—"
+    table.cell(t_trade, 0, 7, "🎯 TP3  161.8%", text_color=color.new(color.yellow, 20), text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 7, tp3_str, text_color=color.new(color.yellow, 10), text_size=size.tiny)
+
+    table.cell(t_trade, 0, 8, "📍 Estado", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 8, f_st_txt(st), text_color=color.white, text_size=size.tiny)
+
+    age_txt = na(setup_bar) ? "—" : str.tostring(bar_index - setup_bar) + (max_wait > 0 and (st == 0 or st == 9) ? " / " + str.tostring(max_wait) : "")
+    table.cell(t_trade, 0, 9, "⏱ Velas desde setup", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 9, age_txt, text_color=color.white, text_size=size.tiny)
+
+    sc_col = score_setup >= 3 ? color.new(color.yellow, 10) : color.new(color.gray, 30)
+    table.cell(t_trade, 0, 10, "⭐ Confluencias", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 10, str.tostring(score_setup) + "/" + str.tostring(score_max) + " al crear · " + str.tostring(score) + "/" + str.tostring(score_max) + " ahora", text_color=sc_col, text_size=size.tiny)
+
+    det = "Ahora →  OB " + f_chk(conf_ob) + "  FVG " + f_chk(conf_fvg) + "  Psico " + f_chk(conf_psy) +
+         "  Liq " + f_chk(liq_taken) + (use_ema ? "" : "  Tend " + f_chk(trend_al))
+    table.cell(t_trade, 0, 11, det, text_color=color.new(color.white, 20), text_size=size.tiny, text_halign=text.align_center)
+    table.merge_cells(t_trade, 0, 11, 1, 11)

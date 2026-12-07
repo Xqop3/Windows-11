@@ -27,6 +27,8 @@ y las transcripciones de las 5 sesiones "Bot trading multi-estrategia XAUUSD"
 | 9-nov | Arranca el paper de **NAS100 Donchian M15** y después el de **SP500 Donchian M15** para comparar. Regla del 88/88.6% de Fibonacci con cierre de cuerpo, probada en ambas lecturas: sin ventaja. Estrategias originales en índices (5 años): pierden, salvo trend_ema_adx en NAS100 (+$1,944), que no se repite en SP500. |
 | 10-nov | Libros "Trading en la zona" (psicología, sin reglas) y "Acción del precio" (patrones de velas): de 1,364 combinaciones, solo el 14% da positivo fuera de muestra. Se relanza el oro en vivo (demo, balance $1,006.51). |
 
+| 7-dic | Se recupera el proyecto en un entorno nuevo. Se revisa el indicador de TradingView "Gold Reaction Zones v4.1" del usuario: réplica en Python (`backtest/vb_grz.py`, 5 años, 1,280 combinaciones). El original pierde (−0.20 R/trade en M5 fuera de muestra). La entrada por confirmación en M15 da +0.13 R, pero depende de pocas operaciones grandes. Versión 4.2 (indicador + estrategia) en `tradingview/`; ver [tradingview/LEEME.md](../tradingview/LEEME.md). |
+
 ## Conclusión principal
 
 Con **ejecución realista** (stops ejecutados contra máximo/mínimo y saltos de apertura) y
