@@ -219,8 +219,9 @@ def find_setups(o, h, l, c, atr, ema, ema_h4, ema_d1, in_asia, pdh, pdl, atr_pct
 
 @njit(cache=True)
 def _simulate_one(o, h, l, c, atr, t0, d, il, ih, end_pend, fe, fs, buf, mode, w1, w2, w3, be_after_tp1,
-                  max_wait, spread, max_hold, min_risk_atr):
-    """Simula un setup. Devuelve (estado, barra_entrada, barra_salida, R, profundidad, espera, riesgo_atr, cuerpo_atr).
+                  max_wait, spread, max_hold, min_risk_atr, fixed_sl=0.0, fixed_rr=0.0):
+    """Simula un setup. fixed_sl>0: stop a esa distancia en dólares desde la entrada; fixed_rr>0: un único
+    objetivo a fixed_rr veces el riesgo (en lugar de los niveles Fibonacci). Devuelve (estado, barra_entrada, barra_salida, R, profundidad, espera, riesgo_atr, cuerpo_atr).
     estado: 0 no entró, 1 stop, 2 objetivo, 3 break-even, 4 tiempo."""
     n = len(o)
     rng = ih - il
@@ -299,9 +300,16 @@ def _simulate_one(o, h, l, c, atr, t0, d, il, ih, end_pend, fe, fs, buf, mode, w
         t += 1
     if fill < 0:
         return 0, -1, -1, 0.0, deep, lim - t0, 0.0, 0.0
+    if fixed_sl > 0:
+        sl = px - d * fixed_sl
     risk = (px - sl) * d
     if risk < 3 * spread or risk < min_risk_atr * atr[t0] or (tp1 - px) * d <= 0:
         return 0, -1, -1, 0.0, deep, fill - t0, 0.0, 0.0
+    if fixed_rr > 0:
+        tp3 = px + d * fixed_rr * risk
+        w1 = 0.0
+        w2 = 0.0
+        w3 = 1.0
     tps = (tp1, tp2, tp3)
     ws = (w1, w2, w3)
     done = np.zeros(3, np.bool_)
@@ -386,6 +394,16 @@ def sim_each(o, h, l, c, atr, S, fe, fs, buf, mode, w1, w2, w3, be_after_tp1, ma
 @njit(cache=True)
 def sim_seq(o, h, l, c, atr, S, accept, fe, fs, buf, mode, w1, w2, w3, be_after_tp1, max_wait, spread, max_hold,
             min_risk_atr):
+    t0s = np.empty(S.shape[0], np.int64)
+    for q in range(S.shape[0]):
+        t0s[q] = int(S[q, 0])
+    return sim_seq_t0(o, h, l, c, atr, S, t0s, accept, fe, fs, buf, mode, w1, w2, w3, be_after_tp1, max_wait, spread,
+                      max_hold, min_risk_atr, 0.0, 0.0)
+
+
+@njit(cache=True)
+def sim_seq_t0(o, h, l, c, atr, S, t0s, accept, fe, fs, buf, mode, w1, w2, w3, be_after_tp1, max_wait, spread,
+               max_hold, min_risk_atr, fixed_sl, fixed_rr):
     """Como el Pine: setup aceptado mientras no hay posición -> reemplaza al pendiente; con posición abierta
     se ignora. Devuelve filas (índice_setup, barra_entrada, barra_salida, R, estado)."""
     m = S.shape[0]
@@ -393,24 +411,24 @@ def sim_seq(o, h, l, c, atr, S, accept, fe, fs, buf, mode, w1, w2, w3, be_after_
     busy_until = -1    # barra de salida de la posición abierta
     q = 0
     while q < m:
-        if not accept[q] or S[q, 0] < busy_until:
+        if not accept[q] or t0s[q] < 0 or t0s[q] < busy_until:
             q += 1
             continue
         # el pendiente vive hasta el siguiente setup aceptado que llegue sin posición abierta
         nxt = q + 1
         while nxt < m and not accept[nxt]:
             nxt += 1
-        end_pend = int(S[nxt, 0]) if nxt < m else len(o) - 1
+        end_pend = t0s[nxt] if nxt < m and t0s[nxt] >= 0 else len(o) - 1
         st, fi, xj, r, deep, wait, risk_atr, body = _simulate_one(
-            o, h, l, c, atr, int(S[q, 0]), int(S[q, 1]), S[q, 2], S[q, 3], end_pend, fe, fs, buf, mode, w1, w2, w3,
-            be_after_tp1, max_wait, spread, max_hold, min_risk_atr)
+            o, h, l, c, atr, t0s[q], int(S[q, 1]), S[q, 2], S[q, 3], end_pend, fe, fs, buf, mode, w1, w2, w3,
+            be_after_tp1, max_wait, spread, max_hold, min_risk_atr, fixed_sl, fixed_rr)
         if st > 0:
-            res.append((float(q), float(fi), float(xj), r, float(st)))
+            res.append((float(q), float(fi), float(xj), r, float(st), risk_atr * atr[t0s[q]]))
             busy_until = xj + 1
         q += 1
-    out = np.empty((len(res), 5))
+    out = np.empty((len(res), 6))
     for i in range(len(res)):
-        for j in range(5):
+        for j in range(6):
             out[i, j] = res[i][j]
     return out
 
@@ -443,5 +461,21 @@ def seq_frame(P, S, accept, fe=0.618, fs=1.0, buf=0.5, mode=1, tp=(0, 0, 1), be=
     Q = sim_seq(P["o"], P["h"], P["l"], P["c"], P["atr"], S, np.asarray(accept, np.bool_), fe, fs, buf, mode,
                 float(tp[0]), float(tp[1]), float(tp[2]), be, max_wait, v.SPREAD[name], int(max_hold_days * 1440 / tf), min_risk_atr)
     idx = P["df"].index
+    r = pd.Series(Q[:, 3], index=idx[Q[:, 1].astype(int)]) if len(Q) else pd.Series([], dtype=float)
+    return r, Q
+
+
+def mtf_frame(P_set, S, P_ex, accept, fe=0.618, fs=0.70, buf=0.5, mode=3, tp=(0, 0, 1), max_wait_min=900,
+              max_hold_days=3, fixed_sl=0.0, fixed_rr=0.0, name="XAUUSD", tf_set=15, tf_ex=5):
+    """Zona detectada en la temporalidad de P_set (setups S), entrada y gestión en la de P_ex.
+    El setup se confirma al cierre de su vela; la búsqueda de entrada empieza en la primera vela de
+    ejecución que abre después. Devuelve (Series de R indexada por la entrada, Q con columna 5 = riesgo $)."""
+    conf = P_set["df"].index[S[:, 0].astype(int)] + pd.Timedelta(minutes=tf_set)
+    j = P_ex["df"].index.searchsorted(conf)
+    t0s = np.where(j < len(P_ex["o"]), j - 1, -1).astype(np.int64)
+    Q = sim_seq_t0(P_ex["o"], P_ex["h"], P_ex["l"], P_ex["c"], P_ex["atr"], S, t0s, np.asarray(accept, np.bool_),
+                   fe, fs, buf, mode, float(tp[0]), float(tp[1]), float(tp[2]), False, int(max_wait_min / tf_ex),
+                   v.SPREAD[name], int(max_hold_days * 1440 / tf_ex), 0.0, float(fixed_sl), float(fixed_rr))
+    idx = P_ex["df"].index
     r = pd.Series(Q[:, 3], index=idx[Q[:, 1].astype(int)]) if len(Q) else pd.Series([], dtype=float)
     return r, Q

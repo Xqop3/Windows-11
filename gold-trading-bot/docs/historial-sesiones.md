@@ -29,6 +29,7 @@ y las transcripciones de las 5 sesiones "Bot trading multi-estrategia XAUUSD"
 
 | 7-dic | Se recupera el proyecto en un entorno nuevo. Se revisa el indicador de TradingView "Gold Reaction Zones v4.1" del usuario: réplica en Python (`backtest/vb_grz.py`, 5 años, 1,280 combinaciones). El original pierde (−0.20 R/trade en M5 fuera de muestra). La entrada por confirmación en M15 da +0.13 R, pero depende de pocas operaciones grandes. Versión 4.2 (indicador + estrategia) en `tradingview/`; ver [tradingview/LEEME.md](../tradingview/LEEME.md). |
 | 9-dic | Se pule el indicador a v4.3 con selección pre-registrada (1,080 combinaciones, elegir con 2021-25 y examinar 2026, M5/M30 y plata). Reglas nuevas: tendencia diaria a favor, invalidación en el 70%, confirmación con cierre sobre el nivel, todo en TP3. Oro M15: +0.43 R/trade, ~50 trades/año, 5 de 5 años positivos, DD 14 R. No funciona en plata ni en M5. Scripts: `backtest/vb_grz2.py`, `grz_study.py`, `grz_pick.py`, `grz_final.py`. |
+| 9-dic (2) | v4.4: calculadora de lotaje (saldo, lote fijo o %, aviso en rojo), stop fijo en $ y objetivo en R fijo (regla de los maestros: $30 + 2R → 51% de aciertos, todos los años positivos en $, pero peor caída −$250 con 0.01 lote, inviable en $200 o con 0.02 en $500), panel de tendencia D1/H4/H1. Entrar en M5 con la zona de M15/M30/H1 (864 combinaciones) dio más R pero frágil (19% de aciertos, 2026 negativo sin las 2 mejores); M15 sigue siendo lo más sólido. Script: `backtest/grz_mtf.py`. |
 
 ## Conclusión principal
 

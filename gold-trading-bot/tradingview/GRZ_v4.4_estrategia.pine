@@ -1,11 +1,31 @@
 //@version=5
-indicator("Gold Reaction Zones v4.3 – SMC + Liquidez + Trade Levels",
-     shorttitle       = "GRZ v4.3 [XAUUSD]",
+strategy("Gold Reaction Zones v4.4 – Estrategia (Probador)",
+     shorttitle       = "GRZ v4.4 [Estrategia]",
      overlay          = true,
+     initial_capital  = 10000,
+     currency         = currency.USD,
+     commission_type  = strategy.commission.cash_per_contract,
+     commission_value = 0.15,
+     slippage         = 0,
+     pyramiding       = 0,
      max_boxes_count  = 200,
      max_lines_count  = 500,
      max_labels_count = 300,
      max_bars_back    = 1000)
+
+// ════════════════════════════════════════════════════════════
+//  NOVEDADES v4.4 (sobre v4.3)
+//  • Calculadora de lotaje: pones el saldo y el lote fijo (o el % de riesgo) y cada setup muestra
+//    el lote, cuánto pierdes si toca el stop y cuánto ganas en el objetivo. Se pone en ROJO si
+//    la operación arriesga más del máximo que elijas (por defecto 5% de la cuenta).
+//  • Tipo de stop: "Estructural" (el de v4.3) o "Fijo en dólares" (p. ej. $30, como tus maestros).
+//  • Objetivo en "R fijo" (p. ej. 2R = $60 con stop de $30) además de TP1/TP2/TP3.
+//    Backtest 5 años oro M15: stop fijo $30 + 2R → gana ~51% de las veces y todos los años
+//    salen positivos en dólares; el estructural + TP3 da más R por operación pero gana ~29%.
+//  • Panel multitemporal (D1 · H4 · H1 · gráfico) con la tendencia de cada escala.
+//    Probado en el backtest: entrar en M5 con la zona de M15/H1 NO fue más robusto que entrar
+//    en M15, y filtrar por H4 tampoco mejoró. Por eso el panel informa pero no filtra (opcional).
+// ════════════════════════════════════════════════════════════
 
 // ════════════════════════════════════════════════════════════
 //  NOVEDADES v4.3 (sobre v4.2) — reglas elegidas con 5 años de oro M15 (ver LEEME.md)
@@ -52,6 +72,9 @@ show_ema = input.bool     (true, "Mostrar EMA", group=g5)
 use_d1   = input.bool     (true, "Filtrar a favor de la tendencia diaria", group=g5,
      tooltip="Largos solo con el precio sobre la EMA diaria (de la vela diaria anterior); cortos solo bajo ella. Fue el filtro que más mejoró el resultado en los 3 periodos probados.")
 d1_len   = input.int      (20,   "Longitud EMA diaria", minval=5, maxval=200, group=g5)
+use_h4   = input.bool     (false, "Filtrar también a favor de la tendencia H4 (EMA 50)", group=g5,
+     tooltip="En el backtest no mejoró el resultado; queda apagado. El panel multitemporal muestra la H4 igual.")
+show_mtf = input.bool     (true,  "Mostrar panel multitemporal (D1 · H4 · H1 · gráfico)", group=g5)
 ema_dist_min = input.float(0.0,  "Distancia mínima a la EMA de sesgo (× ATR, 0 = sin filtro)", minval=0.0, maxval=10.0, step=0.1, group=g5)
 
 g2 = "📦  Zonas de Reacción"
@@ -88,8 +111,13 @@ sl_fib     = input.float(0.70, "Invalidación / Stop en Fib (%)", minval=0.65, m
 sl_buf_atr = input.float(0.5, "Colchón del stop (× ATR)", minval=0.0, maxval=3.0, step=0.1, group=g4,
      tooltip="Aleja el stop esta cantidad de ATR más allá del nivel, para que una mecha normal no lo toque. En modo Confirmación se usa un mínimo de 0.2 ATR.")
 min_score  = input.int  (0, "Confluencias mínimas para aceptar el setup", minval=0, maxval=5, group=g4)
-tp_mode    = input.string("TP3", "Gestión de salida", options=["TP1", "TP2", "TP3", "1/3 en cada TP + BE", "1/2 TP1 + 1/2 TP2 + BE"], group=g4,
-     tooltip="TP1/TP2/TP3: toda la posición sale en ese objetivo, sin mover el stop. Las otras reparten y pasan el stop a break-even al tocar TP1. En el backtest, todo en TP3 fue lo mejor.")
+sl_type    = input.string("Estructural (zona + ATR)", "Tipo de stop", options=["Estructural (zona + ATR)", "Fijo en dólares"], group=g4,
+     tooltip="Estructural: más allá del extremo que hizo el precio en la zona (v4.3). Fijo: a una distancia fija en dólares desde la entrada (regla de tus maestros). La invalidación antes de entrar es la misma en los dos.")
+sl_fixed_usd = input.float(30.0, "Stop fijo ($ de precio)", minval=1.0, step=1.0, group=g4,
+     tooltip="Solo con stop 'Fijo en dólares'. $30 de precio = $30 de pérdida con 0.01 lote (1 onza).")
+tp_mode    = input.string("TP3", "Gestión de salida", options=["TP1", "TP2", "TP3", "R fijo", "1/3 en cada TP + BE", "1/2 TP1 + 1/2 TP2 + BE"], group=g4,
+     tooltip="TP1/TP2/TP3: toda la posición sale en ese objetivo, sin mover el stop. R fijo: un objetivo a N veces el riesgo. Las otras reparten y pasan el stop a break-even al tocar TP1. Backtest: con stop estructural lo mejor fue TP3; con stop fijo de $30, R fijo = 2.")
+rr_fixed   = input.float(2.0, "Objetivo con 'R fijo' (× riesgo)", minval=0.5, maxval=10.0, step=0.5, group=g4)
 min_stop   = input.float(0.90, "Stop mínimo ($)", minval=0.0, step=0.1, group=g4,
      tooltip="Si al confirmar el stop queda más cerca que esto, se descarta (un stop de centavos lo saca el spread).")
 max_hold_days = input.float(3.0, "Cerrar por tiempo tras (días, 0 = nunca)", minval=0.0, step=0.5, group=g4)
@@ -106,6 +134,17 @@ show_tp2   = input.bool (true,  "TP2 – 127.2% (extensión)",         group=g4)
 show_tp3   = input.bool (true,  "TP3 – 161.8% (extensión fuerte)",  group=g4)
 show_conf_mark = input.bool(true, "Marcar la vela donde se confirmó el setup (⏱)", group=g4)
 
+g8 = "💰  Gestión de riesgo (calculadora de lotaje)"
+acct_bal     = input.float(500.0, "Saldo de la cuenta ($)", minval=1.0, step=50.0, group=g8)
+lot_mode     = input.string("Lote fijo", "Cómo elegir el lote", options=["Lote fijo", "Calcular por % de riesgo"], group=g8,
+     tooltip="Lote fijo: usa siempre el lote de abajo y te dice cuánto arriesgas. Por % de riesgo: calcula el lote para arriesgar ese % del saldo (si ni el lote mínimo cabe, se pone en rojo).")
+fixed_lot    = input.float(0.01, "Lote fijo", minval=0.01, step=0.01, group=g8)
+risk_pct_acc = input.float(2.0, "% de riesgo por operación", minval=0.1, maxval=20.0, step=0.1, group=g8)
+max_risk_acc = input.float(5.0, "Avisar en rojo si el riesgo supera (% del saldo)", minval=0.5, maxval=50.0, step=0.5, group=g8)
+oz_per_lot   = input.float(100.0, "Onzas por lote (oro estándar = 100)", minval=1.0, group=g8,
+     tooltip="En casi todos los brókers 1 lote de XAUUSD = 100 onzas: 0.01 lote = 1 onza = $1 por cada $1 que se mueve el precio. Revísalo en las especificaciones de tu bróker.")
+min_lot      = input.float(0.01, "Lote mínimo / paso del bróker", minval=0.001, step=0.01, group=g8)
+
 g3 = "🎨  Colores"
 col_fib      = input.color(color.new(color.gray,   65), "Golden Zone",          group=g3)
 col_ob_bull  = input.color(color.new(color.teal,   70), "OB Alcista",           group=g3)
@@ -115,7 +154,9 @@ col_fvg_bear = input.color(color.new(color.purple, 76), "FVG Bajista (activo)", 
 
 is_conf_mode = entry_type != "Límite en el Fib (original)"
 conf_close_back = entry_type == "Confirmación + cierre sobre el nivel"
-single_tp = tp_mode == "TP1" or tp_mode == "TP2" or tp_mode == "TP3"
+single_tp = tp_mode == "TP1" or tp_mode == "TP2" or tp_mode == "TP3" or tp_mode == "R fijo"
+rr_mode   = tp_mode == "R fijo"
+fixed_sl  = sl_type == "Fijo en dólares"
 half_mode = tp_mode == "1/2 TP1 + 1/2 TP2 + BE"
 max_hold_bars = max_hold_days > 0 ? math.round(max_hold_days * 1440.0 / (timeframe.in_seconds() / 60.0)) : 0
 
@@ -126,6 +167,8 @@ atr14     = ta.atr(14)
 fvg_min_s = atr14 * fvg_atr_mult
 ema_htf   = request.security(syminfo.tickerid, ema_tf, ta.ema(close, ema_len)[1], lookahead = barmerge.lookahead_on)
 ema_d1    = request.security(syminfo.tickerid, "D", ta.ema(close, d1_len)[1], lookahead = barmerge.lookahead_on)
+ema_h4    = request.security(syminfo.tickerid, "240", ta.ema(close, 50)[1], lookahead = barmerge.lookahead_on)
+ema_ch    = ta.ema(close, 50)
 plot(show_ema ? ema_htf : na, "EMA sesgo", color.new(color.white, 35), 2)
 plot(show_ema and use_d1 ? ema_d1 : na, "EMA diaria", color.new(color.orange, 40), 1, plot.style_stepline)
 
@@ -422,7 +465,7 @@ if cand
 //  10 invalidado (llegó al stop sin confirmar)
 var int st = -1
 trade_open = st == 1 or st == 3 or (st == 4 and not half_mode)
-d1_ok      = not use_d1 or na(ema_d1) or (bull_cand ? close > ema_d1 : close < ema_d1)
+d1_ok      = (not use_d1 or na(ema_d1) or (bull_cand ? close > ema_d1 : close < ema_d1)) and (not use_h4 or na(ema_h4) or (bull_cand ? close > ema_h4 : close < ema_h4))
 dist_ok    = ema_dist_min <= 0 or (not na(ema_htf) and (bull_cand ? close - ema_htf : ema_htf - close) > ema_dist_min * atr14)
 new_setup  = cand and c_score >= min_score and d1_ok and dist_ok and (replace_active or not trade_open)
 
@@ -470,6 +513,7 @@ var float f1618 = na
 var float f_entry = na     // nivel de la orden (Límite) o nivel a tocar (Confirmación)
 var float f_sl    = na     // stop (en Confirmación: nivel de invalidación hasta confirmar)
 var float z_ext   = na     // extremo alcanzado dentro de la zona (Confirmación)
+var float f_rtp   = na     // objetivo en R fijo (se calcula al entrar)
 
 if new_setup
     rng = ih - il
@@ -497,6 +541,12 @@ if new_setup
         f_entry := il + eff_entry_fib * rng
         f_sl    := il + sl_fib * rng + buf
     z_ext := na
+    f_rtp := na
+    if not is_conf_mode
+        if fixed_sl
+            f_sl := i_bull ? f_entry - sl_fixed_usd : f_entry + sl_fixed_usd
+        if rr_mode
+            f_rtp := i_bull ? f_entry + rr_fixed * math.abs(f_entry - f_sl) : f_entry - rr_fixed * math.abs(f_entry - f_sl)
 
 // ════════════════════════════════════════════════════════════
 //  R:R DINÁMICO
@@ -514,6 +564,25 @@ pct_tp1 = not na(f_entry) and not na(f100)  and f_entry > 0 ? math.abs(f100  - f
 pct_tp2 = not na(f_entry) and not na(f1272) and f_entry > 0 ? math.abs(f1272 - f_entry) / f_entry * 100 : na
 pct_tp3 = not na(f_entry) and not na(f1618) and f_entry > 0 ? math.abs(f1618 - f_entry) / f_entry * 100 : na
 pct_sl  = not na(f_entry) and not na(f_sl)  and f_entry > 0 ? math.abs(f_sl  - f_entry) / f_entry * 100 : na
+
+// ════════════════════════════════════════════════════════════
+//  CALCULADORA DE LOTAJE
+// ════════════════════════════════════════════════════════════
+// distancia del stop: la real si ya entró; antes de entrar, el stop fijo o (estructural) la
+// distancia hasta la invalidación, que es el máximo que puede llegar a tener.
+f_lot(float dist) =>
+    per_lot = dist * oz_per_lot
+    raw = lot_mode == "Lote fijo" ? fixed_lot : (per_lot > 0 ? acct_bal * risk_pct_acc / 100.0 / per_lot : 0.0)
+    lot = math.floor(raw / min_lot + 1e-9) * min_lot
+    fits = lot >= min_lot - 1e-9
+    lot := math.max(lot, min_lot)
+    loss = lot * per_lot
+    [lot, loss, loss / acct_bal * 100.0, fits]
+
+f_tgt_px() =>
+    rr_mode ? f_rtp : tp_mode == "TP1" ? f100 : tp_mode == "TP2" ? f1272 : f1618
+
+f_fmt_usd(float x) => "$" + str.tostring(math.round(x, 2))
 
 // ════════════════════════════════════════════════════════════
 //  CONFLUENCIAS (sobre 4 con filtro EMA, sobre 5 sin él)
@@ -549,6 +618,15 @@ var label lb_sl    = na
 var label lb_tp1   = na
 var label lb_tp2   = na
 var label lb_tp3   = na
+var line  ln_rtp   = na
+var label lb_rtp   = na
+
+f_new_rtp() =>
+    l_ = line.new(x1=bar_index, y1=f_rtp, x2=bar_index + zone_extend, y2=f_rtp, color=color.new(color.fuchsia, 10), width=2)
+    b_ = label.new(x=bar_index + zone_extend + 15, y=f_rtp,
+         text="🎯 OBJETIVO " + str.tostring(rr_fixed) + "R\n" + str.tostring(math.round(f_rtp, 2)),
+         color=color.new(color.fuchsia, 10), textcolor=color.white, style=label.style_label_left, size=size.small)
+    [l_, b_]
 
 f_entry_txt(bool entered) =>
     is_conf_mode ? (entered ? "📌 ENTRADA (confirmada)\n" + str.tostring(math.round(f_entry, 2)) : "👀 ZONA " + str.tostring(math.round(eff_entry_fib * 100, 1)) + "%  (esperar vela de reacción)\n" + str.tostring(math.round(f_entry, 2))) : "📌 ENTRADA  " + str.tostring(math.round(eff_entry_fib * 100, 1)) + "%\n" + str.tostring(math.round(f_entry, 2))
@@ -571,6 +649,8 @@ if new_setup
     label.delete(lb_tp1)
     label.delete(lb_tp2)
     label.delete(lb_tp3)
+    line.delete(ln_rtp)
+    label.delete(lb_rtp)
 
     rb    = bar_index + zone_extend
     rb_l  = bar_index + zone_extend + 15
@@ -658,6 +738,11 @@ if new_setup
                  color=color.new(color.yellow, 30), textcolor=color.white,
                  style=label.style_label_left, size=size.small)
 
+        if rr_mode and not na(f_rtp)
+            [l1_, b1_] = f_new_rtp()
+            ln_rtp := l1_
+            lb_rtp := b1_
+
 // ════════════════════════════════════════════════════════════
 //  ESTADO DEL TRADE + ALERTAS
 // ════════════════════════════════════════════════════════════
@@ -668,7 +753,7 @@ f_st_txt(int s) =>
      s == 2 ? "🛑 Stop tocado" :
      s == 3 ? "🎯 TP1 (SL a BE)" :
      s == 4 ? "🎯 TP2" :
-     s == 5 ? (single_tp ? "🏆 Objetivo " + tp_mode : "🏆 TP3") :
+     s == 5 ? (rr_mode ? "🏆 Objetivo " + str.tostring(rr_fixed) + "R" : single_tp ? "🏆 Objetivo " + tp_mode : "🏆 TP3") :
      s == 6 ? "⌛ Expirado (sin retroceso)" :
      s == 7 ? "⚖️ Cerrado en BE" :
      s == 8 ? "⌛ Expirado (tiempo)" :
@@ -720,18 +805,20 @@ else if st >= 0 and not na(f_entry) and not na(f_sl)
                 reaction := i_bull ? close > f_entry : close < f_entry
             if reaction
                 buf_c  = math.max(sl_buf_atr, 0.2) * atr14
-                new_sl = i_bull ? z_ext - buf_c : z_ext + buf_c
+                new_sl = fixed_sl ? (i_bull ? close - sl_fixed_usd : close + sl_fixed_usd) : (i_bull ? z_ext - buf_c : z_ext + buf_c)
                 if math.abs(close - new_sl) < min_stop
                     st := 12
                 else
                     f_entry := close
                     f_sl    := new_sl
+                    f_rtp   := rr_mode ? (i_bull ? close + rr_fixed * math.abs(close - new_sl) : close - rr_fixed * math.abs(close - new_sl)) : na
                     st := 1
                     entry_bar := bar_index + 1
                     confirmed_now := true
             else if timed_out
                 st := 8
-    hit_tgt = tp_mode == "TP1" ? hit_1 : tp_mode == "TP2" ? hit_2 : hit_3
+    hit_r   = not na(f_rtp) and (i_bull ? high >= f_rtp : low <= f_rtp)
+    hit_tgt = rr_mode ? hit_r : tp_mode == "TP1" ? hit_1 : tp_mode == "TP2" ? hit_2 : hit_3
     if st_prev == 1 and st == 1 and bar_index >= entry_bar
         if hit_sl
             st := 2
@@ -773,15 +860,24 @@ if confirmed_now
     if not na(bx_rew1)
         box.set_top(bx_rew1, i_bull ? f100 : f_entry)
         box.set_bottom(bx_rew1, i_bull ? f_entry : f100)
-    label.new(x=bar_index, y=i_bull ? low : high, text=i_bull ? "▲ ENTRA" : "▼ ENTRA",
-         color=i_bull ? color.new(color.lime, 20) : color.new(color.red, 20), textcolor=color.white,
+    if rr_mode and not na(f_rtp) and show_trade
+        line.delete(ln_rtp)
+        label.delete(lb_rtp)
+        [l2_, b2_] = f_new_rtp()
+        ln_rtp := l2_
+        lb_rtp := b2_
+    [e_lot, e_loss, e_pct, e_fits] = f_lot(math.abs(f_entry - f_sl))
+    e_bad = e_pct > max_risk_acc or not e_fits
+    label.new(x=bar_index, y=i_bull ? low : high,
+         text=(i_bull ? "▲ ENTRA " : "▼ ENTRA ") + str.tostring(e_lot) + " lote\nRiesgo " + f_fmt_usd(e_loss) + " (" + str.tostring(math.round(e_pct, 1)) + "%)" + (e_bad ? "\n⚠ DEMASIADO GRANDE" : ""),
+         color=e_bad ? color.new(color.maroon, 0) : i_bull ? color.new(color.lime, 20) : color.new(color.red, 20), textcolor=color.white,
          style=i_bull ? label.style_label_up : label.style_label_down, size=size.small)
 
 // ── Atenuar / ocultar los niveles cuando el setup se cierra
 if not new_setup and st != st_prev and f_is_closed(st) and closed_mode != "Dejar igual"
-    lns  = array.from(ln_50, ln_entry, ln_sl, ln_tp1, ln_tp2, ln_tp3)
+    lns  = array.from(ln_50, ln_entry, ln_sl, ln_tp1, ln_tp2, ln_tp3, ln_rtp)
     bxs  = array.from(bx_fib, bx_ob, bx_risk, bx_rew1)
-    lbs  = array.from(lb_entry, lb_sl, lb_tp1, lb_tp2, lb_tp3)
+    lbs  = array.from(lb_entry, lb_sl, lb_tp1, lb_tp2, lb_tp3, lb_rtp)
     if closed_mode == "Ocultar"
         line.delete(ln_imp)
         label.delete(lb_dir)
@@ -816,11 +912,13 @@ if not new_setup and st != st_prev and f_is_closed(st) and closed_mode != "Dejar
             box.set_text(bx_fib, "Golden Zone · " + f_st_txt(st))
 
 if (new_setup or st != st_prev) and st >= 0 and not na(f_entry)
-    msg = syminfo.ticker + " | GRZ v4.3 | " + (i_bull ? "LARGO" : "CORTO") + " | " + f_st_txt(st) +
+    [a_lot, a_loss, a_pct, a_fits] = f_lot(math.abs(f_entry - f_sl))
+    a_tgt = f_tgt_px()
+    msg = syminfo.ticker + " | GRZ v4.4 | " + (i_bull ? "LARGO" : "CORTO") + " | " + f_st_txt(st) +
          " | Entrada " + str.tostring(f_entry, format.mintick) +
          " | SL " + str.tostring(f_sl, format.mintick) +
-         " | TP1 " + str.tostring(f100, format.mintick) +
-         " | TP3 " + str.tostring(f1618, format.mintick) +
+         " | Objetivo " + (na(a_tgt) ? "al entrar" : str.tostring(a_tgt, format.mintick)) +
+         " | Lote " + str.tostring(a_lot) + " (riesgo " + f_fmt_usd(a_loss) + ", " + str.tostring(math.round(a_pct, 1)) + "%" + (a_pct > max_risk_acc or not a_fits ? " ⚠ DEMASIADO GRANDE" : "") + ")" +
          " | Confluencias " + str.tostring(score) + "/" + str.tostring(score_max)
     alert(msg, alert.freq_once_per_bar_close)
 
@@ -852,7 +950,7 @@ plot(show_fib ? f382 : na, "Fib 38.2%", color.new(color.blue,   40), 1, plot.sty
 // ════════════════════════════════════════════════════════════
 f_chk(bool b) => b ? "✓" : "✗"
 
-var table t_trade = table.new(position.bottom_right, 2, 12,
+var table t_trade = table.new(position.bottom_right, 2, 15,
      bgcolor=color.new(color.black, 72),
      border_color=color.new(color.gray, 55), border_width=1,
      frame_color =color.new(color.gray, 55), frame_width =1)
@@ -909,3 +1007,137 @@ if barstate.islast and show_trade and not na(f_entry)
          "  Liq " + f_chk(liq_taken) + (use_ema ? "" : "  Tend " + f_chk(trend_al))
     table.cell(t_trade, 0, 11, det, text_color=color.new(color.white, 20), text_size=size.tiny, text_halign=text.align_center)
     table.merge_cells(t_trade, 0, 11, 1, 11)
+
+    // lotaje
+    entered = st == 1 or st == 3 or st == 4 or ((st == 2 or st == 5 or st == 7 or st == 11) and not na(entry_bar))
+    est     = not entered and is_conf_mode and not fixed_sl
+    [t_lot, t_loss, t_pct, t_fits] = f_lot(math.abs(f_entry - f_sl))
+    t_bad   = t_pct > max_risk_acc or not t_fits
+    t_tgt   = f_tgt_px()
+    lot_txt = str.tostring(t_lot) + " lote" + (lot_mode == "Lote fijo" ? "" : t_fits ? "  (" + str.tostring(risk_pct_acc) + "% del saldo)" : "  (ni el mínimo cabe en tu %)")
+    loss_txt = (est ? "hasta " : "") + f_fmt_usd(t_loss) + "  (" + str.tostring(math.round(t_pct, 1)) + "% de " + f_fmt_usd(acct_bal) + ")" + (t_bad ? "  ⚠ DEMASIADO GRANDE: saltar" : "")
+    gain_txt = na(t_tgt) ? "se calcula al entrar" : f_fmt_usd(t_lot * oz_per_lot * math.abs(t_tgt - f_entry)) + (est ? "  (aprox.)" : "")
+    risk_col = t_bad ? color.new(color.red, 0) : color.new(color.white, 0)
+    table.cell(t_trade, 0, 12, "💰 Lote", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 12, lot_txt, text_color=color.white, text_size=size.tiny, bgcolor=t_bad ? color.new(color.red, 70) : na)
+    table.cell(t_trade, 0, 13, "💸 Si toca el stop", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 13, "−" + loss_txt, text_color=risk_col, text_size=size.tiny, bgcolor=t_bad ? color.new(color.red, 70) : na)
+    table.cell(t_trade, 0, 14, "💵 Si toca el objetivo", text_color=lbl_c, text_size=size.tiny, text_halign=text.align_right)
+    table.cell(t_trade, 1, 14, "+" + gain_txt, text_color=color.new(color.lime, 10), text_size=size.tiny)
+
+// ════════════════════════════════════════════════════════════
+//  PANEL MULTITEMPORAL
+// ════════════════════════════════════════════════════════════
+var table t_mtf = table.new(position.top_right, 3, 6,
+     bgcolor=color.new(color.black, 72),
+     border_color=color.new(color.gray, 55), border_width=1,
+     frame_color =color.new(color.gray, 55), frame_width =1)
+
+f_side(float e) => na(e) ? 0 : close > e ? 1 : -1
+f_side_txt(int sd) => sd == 1 ? "▲ Alcista" : sd == -1 ? "▼ Bajista" : "—"
+f_side_col(int sd) => sd == 1 ? color.new(color.lime, 10) : sd == -1 ? color.new(color.red, 10) : color.gray
+
+if barstate.islast and show_mtf
+    s_d1 = f_side(ema_d1)
+    s_h4 = f_side(ema_h4)
+    s_h1 = f_side(ema_htf)
+    s_ch = f_side(ema_ch)
+    up   = (s_d1 == 1 ? 1 : 0) + (s_h4 == 1 ? 1 : 0) + (s_h1 == 1 ? 1 : 0) + (s_ch == 1 ? 1 : 0)
+    dn   = (s_d1 == -1 ? 1 : 0) + (s_h4 == -1 ? 1 : 0) + (s_h1 == -1 ? 1 : 0) + (s_ch == -1 ? 1 : 0)
+    table.cell(t_mtf, 0, 0, "🧭 Tendencia", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.gray, 60))
+    table.merge_cells(t_mtf, 0, 0, 2, 0)
+    rows = array.from("D1 (EMA " + str.tostring(d1_len) + ")", "H4 (EMA 50)", (ema_tf == "60" ? "H1" : ema_tf == "240" ? "H4" : ema_tf == "15" ? "M15" : ema_tf) + " (EMA " + str.tostring(ema_len) + ")", timeframe.period + " (EMA 50)")
+    sides = array.from(s_d1, s_h4, s_h1, s_ch)
+    filt = array.from(use_d1 ? "filtra" : "", use_h4 ? "filtra" : "", use_ema ? "filtra" : "", "")
+    for j = 0 to 3
+        sd = array.get(sides, j)
+        table.cell(t_mtf, 0, j + 1, array.get(rows, j), text_color=color.new(color.gray, 20), text_size=size.tiny, text_halign=text.align_right)
+        table.cell(t_mtf, 1, j + 1, f_side_txt(sd), text_color=f_side_col(sd), text_size=size.tiny)
+        table.cell(t_mtf, 2, j + 1, array.get(filt, j), text_color=color.new(color.gray, 40), text_size=size.tiny)
+    al_txt = up == 4 ? "4/4 alcistas" : dn == 4 ? "4/4 bajistas" : str.tostring(math.max(up, dn)) + "/4 " + (up >= dn ? "alcistas" : "bajistas")
+    table.cell(t_mtf, 0, 5, "Alineación: " + al_txt, text_color=up == 4 ? color.lime : dn == 4 ? color.red : color.white, text_size=size.tiny)
+    table.merge_cells(t_mtf, 0, 5, 2, 5)
+
+// ════════════════════════════════════════════════════════════
+//  ÓRDENES (solo en la versión estrategia, para el Probador de estrategias)
+//  El costo del spread se cobra como comisión por unidad (Propiedades → Comisión).
+// ════════════════════════════════════════════════════════════
+g7 = "🧪  Estrategia (Probador)"
+risk_pct  = input.float(1.0, "Riesgo por operación (% del capital)", minval=0.1, maxval=10.0, step=0.1, group=g7)
+from_date = input.time(timestamp("01 Jan 2021 00:00 +0000"), "Operar desde", group=g7)
+qty_step  = input.float(0.01, "Paso de cantidad (unidades)", minval=0.0001, group=g7)
+use_panel_lot = input.bool(false, "Usar el lote de la calculadora (1 lote = 'Onzas por lote' unidades)", group=g7,
+     tooltip="Apagado: arriesga el % del capital de arriba (para comparar en R). Encendido: opera el lote de la calculadora de riesgo, como lo harías tú.")
+
+f_qty(float e, float s) =>
+    risk_cash = strategy.equity * risk_pct / 100.0
+    per_unit  = math.abs(e - s) * syminfo.pointvalue
+    [p_lot, p_loss, p_pct, p_fits] = f_lot(math.abs(e - s))
+    use_panel_lot ? p_lot * oz_per_lot : per_unit > 0 ? math.floor(risk_cash / per_unit / qty_step) * qty_step : 0.0
+
+in_window = time >= from_date
+dir_long  = na(i_bull) ? true : i_bull
+var float pos_qty0 = 0.0
+var float x_sl  = na
+var float x_tp1 = na
+var float x_tp2 = na
+var float x_tp3 = na
+var float x_tpf = na
+
+f_freeze() =>
+    [f_sl, f100, f1272, f1618, f_tgt_px()]
+
+// 1) setup nuevo sin posición: cancelar lo pendiente y, en modo Límite, poner la orden
+if new_setup and strategy.position_size == 0
+    strategy.cancel_all()
+    if in_window and not is_conf_mode
+        q = f_qty(f_entry, f_sl)
+        if q > 0
+            strategy.entry("GRZ", dir_long ? strategy.long : strategy.short, qty=q, limit=f_entry)
+            pos_qty0 := q
+            [a1, a2, a3, a4, a5] = f_freeze()
+            x_sl := a1
+            x_tp1 := a2
+            x_tp2 := a3
+            x_tp3 := a4
+            x_tpf := a5
+
+// 2) modo Confirmación: entrar a mercado al confirmar (se llena en la apertura de la vela siguiente)
+if confirmed_now and strategy.position_size == 0 and in_window
+    q = f_qty(f_entry, f_sl)
+    if q > 0
+        strategy.entry("GRZ", dir_long ? strategy.long : strategy.short, qty=q)
+        pos_qty0 := q
+        [b1, b2, b3, b4, b5] = f_freeze()
+        x_sl := b1
+        x_tp1 := b2
+        x_tp2 := b3
+        x_tp3 := b4
+        x_tpf := b5
+
+// 3) el setup murió antes de entrar: cancelar la orden límite
+if strategy.position_size == 0 and st != st_prev and (st == 6 or st == 8 or st == 10)
+    strategy.cancel("GRZ")
+
+// 3b) cierre por tiempo
+if st == 11 and st != st_prev and strategy.position_size != 0
+    strategy.close("GRZ", comment="tiempo")
+
+// 4) salidas con los niveles congelados al entrar (se re-emiten cada vela; tras tocar TP1 los
+//    tramos restantes pasan a break-even)
+if not na(x_sl)
+    tp1_done = strategy.position_size != 0 and math.abs(strategy.position_size) < pos_qty0 - qty_step / 2
+    sl_run   = tp1_done ? strategy.position_avg_price : x_sl
+    if single_tp
+        strategy.exit("SAL", "GRZ", stop=x_sl, limit=x_tpf)
+    else if tp_mode == "1/3 en cada TP + BE"
+        q3 = math.floor(pos_qty0 / 3 / qty_step) * qty_step
+        if not tp1_done
+            strategy.exit("TP1", "GRZ", qty=q3, stop=x_sl, limit=x_tp1)
+        strategy.exit("TP2", "GRZ", qty=q3, stop=sl_run, limit=x_tp2)
+        strategy.exit("TP3", "GRZ", stop=sl_run, limit=x_tp3)
+    else
+        q2 = math.floor(pos_qty0 / 2 / qty_step) * qty_step
+        if not tp1_done
+            strategy.exit("TP1", "GRZ", qty=q2, stop=x_sl, limit=x_tp1)
+        strategy.exit("TP2", "GRZ", stop=sl_run, limit=x_tp2)
