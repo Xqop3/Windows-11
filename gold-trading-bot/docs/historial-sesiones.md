@@ -28,6 +28,7 @@ y las transcripciones de las 5 sesiones "Bot trading multi-estrategia XAUUSD"
 | 10-nov | Libros "Trading en la zona" (psicología, sin reglas) y "Acción del precio" (patrones de velas): de 1,364 combinaciones, solo el 14% da positivo fuera de muestra. Se relanza el oro en vivo (demo, balance $1,006.51). |
 
 | 7-dic | Se recupera el proyecto en un entorno nuevo. Se revisa el indicador de TradingView "Gold Reaction Zones v4.1" del usuario: réplica en Python (`backtest/vb_grz.py`, 5 años, 1,280 combinaciones). El original pierde (−0.20 R/trade en M5 fuera de muestra). La entrada por confirmación en M15 da +0.13 R, pero depende de pocas operaciones grandes. Versión 4.2 (indicador + estrategia) en `tradingview/`; ver [tradingview/LEEME.md](../tradingview/LEEME.md). |
+| 9-dic | Se pule el indicador a v4.3 con selección pre-registrada (1,080 combinaciones, elegir con 2021-25 y examinar 2026, M5/M30 y plata). Reglas nuevas: tendencia diaria a favor, invalidación en el 70%, confirmación con cierre sobre el nivel, todo en TP3. Oro M15: +0.43 R/trade, ~50 trades/año, 5 de 5 años positivos, DD 14 R. No funciona en plata ni en M5. Scripts: `backtest/vb_grz2.py`, `grz_study.py`, `grz_pick.py`, `grz_final.py`. |
 
 ## Conclusión principal
 

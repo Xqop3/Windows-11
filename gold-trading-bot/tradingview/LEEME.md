@@ -3,12 +3,77 @@
 | Archivo | Para qué |
 |---|---|
 | `GRZ_v4.1_original.pine` | El indicador tal como llegó (referencia). |
-| `GRZ_v4.2_indicador.pine` | Versión corregida y mejorada, para operar a mano con alertas. |
-| `GRZ_v4.2_estrategia.pine` | El mismo código más órdenes, para el **Probador de estrategias**. |
-| `src/GRZ_v4.2_template.pine` + `src/build.py` | Fuente común: se edita la plantilla y `python tradingview/src/build.py` genera los dos archivos. |
+| `GRZ_v4.3_indicador.pine` | **Versión actual**, para operar a mano con alertas. |
+| `GRZ_v4.3_estrategia.pine` | El mismo código más órdenes, para el **Probador de estrategias**. |
+| `src/GRZ_template.pine` + `src/build.py` | Fuente común: se edita la plantilla y `python tradingview/src/build.py` genera los dos archivos. |
 
 El backtest en Python está en `backtest/vb_grz.py` (réplica del indicador, 5 años de oro M5 y M15
 de Dukascopy, walk-forward 2021-23 / 2024-26, ejecución realista).
+
+## v4.3: el indicador pulido (9-dic-2026)
+
+Objetivo: pocas operaciones, de más calidad. Método para no engañarnos:
+1. Se registraron los 1,808 setups de 5 años de oro M15 con sus características (sesión, barrido
+   de liquidez, fuerza del impulso, OB/FVG, tendencia H4 y diaria, profundidad del retroceso,
+   tamaño de la vela de reacción...).
+2. Se probaron 1,080 combinaciones de reglas (`backtest/grz_study.py`) con una simulación
+   secuencial idéntica al Pine (`backtest/vb_grz2.py`).
+3. **Regla de selección fijada de antemano** (`backtest/grz_pick.py`): positiva en 2021-23 **y**
+   en 2024-25, con al menos 40 operaciones en cada periodo, ordenada por el peor de los dos
+   quitando sus 2 mejores operaciones. 2026, M5/M30 y plata se miraron después, sin tocar nada.
+
+**Reglas que quedaron (valores por defecto del Pine):**
+- Setup como antes: pivote 10, impulso de al menos 0.30%, BOS y EMA50 de H1 a favor.
+- **Nuevo: a favor de la tendencia diaria** (precio sobre la EMA 20 diaria para largos, bajo ella
+  para cortos).
+- Zona en el 61.8%. **Nuevo: invalidación en el 70%.** Si el retroceso se hunde más antes de
+  confirmar, se descarta. Las reacciones poco profundas fueron claramente mejores.
+- **Entrada**: vela de reacción que supera el extremo de la anterior **y cierra de vuelta sobre el
+  nivel** del 61.8%.
+- Stop 0.5 ATR más allá del extremo que hizo en la zona (mínimo $0.90).
+- **Toda la posición sale en TP3 (161.8%)**, sin break-even. Cierre por tiempo a los 3 días.
+
+**Resultado (oro M15, 5 años, spread $0.30, `python backtest/grz_final.py`):**
+
+| | v4.1 original | v4.2 | **v4.3** |
+|---|---|---|---|
+| R por operación | −0.22 | +0.13 | **+0.43** (t = 2.3) |
+| Operaciones por año | ~150 | ~123 | **~50** (unas 4 al mes) |
+| Aciertos | 24% | 23% | **29%** |
+| Drawdown máximo | — | 44 R | **14 R** |
+| Racha perdedora más larga | — | 27 | **11** |
+| Sin las 5 mejores operaciones | — | negativo | **+0.18 R** |
+
+Por año: 2022 +0.20 · 2023 +0.55 · 2024 +0.06 · 2025 +0.50 · 2026 +0.69 R por operación.
+**Los 5 años completos salen positivos.** Con 1% de riesgo por operación serían unos +106% en
+5 años sin componer, con una caída máxima de alrededor del 14%.
+
+Sensibilidad al spread: $0.50 → +0.39 R; $0.80 → +0.27 R. Funciona con spreads normales; con
+spreads muy abiertos (noticias) se come buena parte de la ventaja.
+
+**Dónde funciona y dónde no (con las mismas reglas, sin re-optimizar):**
+
+| Mercado | R por operación | Lectura |
+|---|---|---|
+| Oro M15 | **+0.43** | El objetivo. |
+| Oro M30 (pivote 5, misma escala) | +0.14 | Positivo pero débil (depende de pocas operaciones). |
+| Oro M5 (pivote 30, misma escala) | −0.03 | No funciona. |
+| Plata M15 | −0.16 | No funciona. |
+
+**Úsalo solo en XAUUSD de 15 minutos.**
+
+**Advertencias honestas:**
+- Se eligió la mejor de 1,080 combinaciones. Aunque 2024-25 se usó para validar, el hecho de
+  que no funcione en plata ni en M5 indica que parte del resultado puede ser específico de estos
+  datos. Un t de 2.3 después de probar tantas variantes no es una prueba definitiva.
+- El 2026 no está 100% limpio: en la exploración inicial de características ese año se vio de
+  forma agregada.
+- Gana solo el 29% de las veces. La mediana de una operación es perder 1 R. Toda la ganancia
+  viene de los TP3 (R:R típico de 3 a 6). Hay que aguantar rachas de 10 pérdidas seguidas
+  sin cambiar nada.
+- Los datos son de Dukascopy. TradingView y tu bróker tienen precios y spreads un poco
+  distintos. Compruébalo en el Probador de estrategias de TradingView con su historial antes de
+  confiar en él.
 
 ## Qué cambió en la v4.2
 
@@ -79,13 +144,13 @@ tanto los largos como los cortos.
 ## Cómo usarlo en TradingView
 
 **Indicador (operar a mano):**
-1. Editor de Pine → pegar `GRZ_v4.2_indicador.pine` → Guardar → Añadir al gráfico.
+1. Editor de Pine → pegar `GRZ_v4.3_indicador.pine` → Guardar → Añadir al gráfico.
 2. Usarlo en **XAUUSD 15 minutos**, que es donde mejor aguantó.
-3. Crear alerta → condición "GRZ v4.2" → "Cualquier llamada a la función alert()". Avisa cuando
+3. Crear alerta → condición "GRZ v4.3" → "Cualquier llamada a la función alert()". Avisa cuando
    hay setup, cuando el precio entra a la zona, cuando confirma ("ENTRA"), y en SL/TP/BE.
 
 **Estrategia (Probador de estrategias):**
-1. Pegar `GRZ_v4.2_estrategia.pine` como script nuevo y añadirlo al gráfico de XAUUSD 15m.
+1. Pegar `GRZ_v4.3_estrategia.pine` como script nuevo y añadirlo al gráfico de XAUUSD 15m.
 2. Pestaña "Probador de estrategias". Por defecto: capital $10,000, riesgo 1% por operación,
    salida en TP3 y spread cobrado como comisión de $0.15 por onza en cada lado ($0.30 ida y
    vuelta). Si tu bróker cobra otro spread, cámbialo en Propiedades → Comisión.
