@@ -2,6 +2,18 @@
 //@@HEADER@@
 
 // ════════════════════════════════════════════════════════════
+//  NOVEDADES v4.5 (sobre v4.4) — objetivo: ganar al menos la mitad de las operaciones
+//  • Análisis desde la tendencia diaria hacia abajo. Un setup solo se acepta si, además de la
+//    EMA 20 diaria y la EMA 50 de H1, el cierre del día anterior está sobre la EMA 20 SEMANAL
+//    (largos; bajo ella para cortos) y el precio está sobre la APERTURA DEL DÍA (largos).
+//  • Valores por defecto nuevos: stop fijo de $30 y objetivo 1.5R ($45).
+//    Backtest 5 años oro M15 (python backtest/grz_daily.py): 59% de aciertos (2021-23: 67%,
+//    2024-25: 60%, 2026: 48%), racha perdedora máx. 4, unas 25 operaciones al año.
+//  • Se sacrifica: la mitad de las operaciones y el R:R grande. Para volver a la v4.3: stop
+//    Estructural, salida TP3, y apagar "semanal" y "apertura del día".
+// ════════════════════════════════════════════════════════════
+
+// ════════════════════════════════════════════════════════════
 //  NOVEDADES v4.4 (sobre v4.3)
 //  • Calculadora de lotaje: pones el saldo y el lote fijo (o el % de riesgo) y cada setup muestra
 //    el lote, cuánto pierdes si toca el stop y cuánto ganas en el objetivo. Se pone en ROJO si
@@ -62,6 +74,9 @@ use_d1   = input.bool     (true, "Filtrar a favor de la tendencia diaria", group
 d1_len   = input.int      (20,   "Longitud EMA diaria", minval=5, maxval=200, group=g5)
 use_h4   = input.bool     (false, "Filtrar también a favor de la tendencia H4 (EMA 50)", group=g5,
      tooltip="En el backtest no mejoró el resultado; queda apagado. El panel multitemporal muestra la H4 igual.")
+use_week = input.bool     (true,  "Filtrar a favor de la tendencia SEMANAL (cierre de ayer vs EMA 20 semanal)", group=g5)
+use_today = input.bool    (true,  "Filtrar a favor de la apertura del día (largos sobre ella, cortos bajo ella)", group=g5)
+use_e50d = input.bool     (false, "Filtrar con el cierre de ayer vs EMA 50 diaria (alternativa a la semanal)", group=g5)
 show_mtf = input.bool     (true,  "Mostrar panel multitemporal (D1 · H4 · H1 · gráfico)", group=g5)
 ema_dist_min = input.float(0.0,  "Distancia mínima a la EMA de sesgo (× ATR, 0 = sin filtro)", minval=0.0, maxval=10.0, step=0.1, group=g5)
 
@@ -99,13 +114,13 @@ sl_fib     = input.float(0.70, "Invalidación / Stop en Fib (%)", minval=0.65, m
 sl_buf_atr = input.float(0.5, "Colchón del stop (× ATR)", minval=0.0, maxval=3.0, step=0.1, group=g4,
      tooltip="Aleja el stop esta cantidad de ATR más allá del nivel, para que una mecha normal no lo toque. En modo Confirmación se usa un mínimo de 0.2 ATR.")
 min_score  = input.int  (0, "Confluencias mínimas para aceptar el setup", minval=0, maxval=5, group=g4)
-sl_type    = input.string("Estructural (zona + ATR)", "Tipo de stop", options=["Estructural (zona + ATR)", "Fijo en dólares"], group=g4,
+sl_type    = input.string("Fijo en dólares", "Tipo de stop", options=["Estructural (zona + ATR)", "Fijo en dólares"], group=g4,
      tooltip="Estructural: más allá del extremo que hizo el precio en la zona (v4.3). Fijo: a una distancia fija en dólares desde la entrada (regla de tus maestros). La invalidación antes de entrar es la misma en los dos.")
 sl_fixed_usd = input.float(30.0, "Stop fijo ($ de precio)", minval=1.0, step=1.0, group=g4,
      tooltip="Solo con stop 'Fijo en dólares'. $30 de precio = $30 de pérdida con 0.01 lote (1 onza).")
-tp_mode    = input.string("TP3", "Gestión de salida", options=["TP1", "TP2", "TP3", "R fijo", "1/3 en cada TP + BE", "1/2 TP1 + 1/2 TP2 + BE"], group=g4,
+tp_mode    = input.string("R fijo", "Gestión de salida", options=["TP1", "TP2", "TP3", "R fijo", "1/3 en cada TP + BE", "1/2 TP1 + 1/2 TP2 + BE"], group=g4,
      tooltip="TP1/TP2/TP3: toda la posición sale en ese objetivo, sin mover el stop. R fijo: un objetivo a N veces el riesgo. Las otras reparten y pasan el stop a break-even al tocar TP1. Backtest: con stop estructural lo mejor fue TP3; con stop fijo de $30, R fijo = 2.")
-rr_fixed   = input.float(2.0, "Objetivo con 'R fijo' (× riesgo)", minval=0.5, maxval=10.0, step=0.5, group=g4)
+rr_fixed   = input.float(1.5, "Objetivo con 'R fijo' (× riesgo)", minval=0.5, maxval=10.0, step=0.5, group=g4)
 min_stop   = input.float(0.90, "Stop mínimo ($)", minval=0.0, step=0.1, group=g4,
      tooltip="Si al confirmar el stop queda más cerca que esto, se descarta (un stop de centavos lo saca el spread).")
 max_hold_days = input.float(3.0, "Cerrar por tiempo tras (días, 0 = nunca)", minval=0.0, step=0.5, group=g4)
@@ -157,6 +172,10 @@ ema_htf   = request.security(syminfo.tickerid, ema_tf, ta.ema(close, ema_len)[1]
 ema_d1    = request.security(syminfo.tickerid, "D", ta.ema(close, d1_len)[1], lookahead = barmerge.lookahead_on)
 ema_h4    = request.security(syminfo.tickerid, "240", ta.ema(close, 50)[1], lookahead = barmerge.lookahead_on)
 ema_ch    = ta.ema(close, 50)
+ema_w     = request.security(syminfo.tickerid, "W", ta.ema(close, 20)[1], lookahead = barmerge.lookahead_on)
+d_prev_c  = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+ema_d50   = request.security(syminfo.tickerid, "D", ta.ema(close, 50)[1], lookahead = barmerge.lookahead_on)
+d_open    = request.security(syminfo.tickerid, "D", open, lookahead = barmerge.lookahead_on)
 plot(show_ema ? ema_htf : na, "EMA sesgo", color.new(color.white, 35), 2)
 plot(show_ema and use_d1 ? ema_d1 : na, "EMA diaria", color.new(color.orange, 40), 1, plot.style_stepline)
 
@@ -453,7 +472,8 @@ if cand
 //  10 invalidado (llegó al stop sin confirmar)
 var int st = -1
 trade_open = st == 1 or st == 3 or (st == 4 and not half_mode)
-d1_ok      = (not use_d1 or na(ema_d1) or (bull_cand ? close > ema_d1 : close < ema_d1)) and (not use_h4 or na(ema_h4) or (bull_cand ? close > ema_h4 : close < ema_h4))
+wk_ok      = (not use_week or na(ema_w) or na(d_prev_c) or (bull_cand ? d_prev_c > ema_w : d_prev_c < ema_w)) and (not use_today or na(d_open) or (bull_cand ? close > d_open : close < d_open)) and (not use_e50d or na(ema_d50) or na(d_prev_c) or (bull_cand ? d_prev_c > ema_d50 : d_prev_c < ema_d50))
+d1_ok      = wk_ok and (not use_d1 or na(ema_d1) or (bull_cand ? close > ema_d1 : close < ema_d1)) and (not use_h4 or na(ema_h4) or (bull_cand ? close > ema_h4 : close < ema_h4))
 dist_ok    = ema_dist_min <= 0 or (not na(ema_htf) and (bull_cand ? close - ema_htf : ema_htf - close) > ema_dist_min * atr14)
 new_setup  = cand and c_score >= min_score and d1_ok and dist_ok and (replace_active or not trade_open)
 
@@ -902,7 +922,7 @@ if not new_setup and st != st_prev and f_is_closed(st) and closed_mode != "Dejar
 if (new_setup or st != st_prev) and st >= 0 and not na(f_entry)
     [a_lot, a_loss, a_pct, a_fits] = f_lot(math.abs(f_entry - f_sl))
     a_tgt = f_tgt_px()
-    msg = syminfo.ticker + " | GRZ v4.4 | " + (i_bull ? "LARGO" : "CORTO") + " | " + f_st_txt(st) +
+    msg = syminfo.ticker + " | GRZ v4.5 | " + (i_bull ? "LARGO" : "CORTO") + " | " + f_st_txt(st) +
          " | Entrada " + str.tostring(f_entry, format.mintick) +
          " | SL " + str.tostring(f_sl, format.mintick) +
          " | Objetivo " + (na(a_tgt) ? "al entrar" : str.tostring(a_tgt, format.mintick)) +
@@ -1016,35 +1036,35 @@ if barstate.islast and show_trade and not na(f_entry)
 // ════════════════════════════════════════════════════════════
 //  PANEL MULTITEMPORAL
 // ════════════════════════════════════════════════════════════
-var table t_mtf = table.new(position.top_right, 3, 6,
+var table t_mtf = table.new(position.top_right, 3, 8,
      bgcolor=color.new(color.black, 72),
      border_color=color.new(color.gray, 55), border_width=1,
      frame_color =color.new(color.gray, 55), frame_width =1)
 
-f_side(float e) => na(e) ? 0 : close > e ? 1 : -1
+f_side(float px, float e) => na(e) or na(px) ? 0 : px > e ? 1 : -1
 f_side_txt(int sd) => sd == 1 ? "▲ Alcista" : sd == -1 ? "▼ Bajista" : "—"
 f_side_col(int sd) => sd == 1 ? color.new(color.lime, 10) : sd == -1 ? color.new(color.red, 10) : color.gray
 
 if barstate.islast and show_mtf
-    s_d1 = f_side(ema_d1)
-    s_h4 = f_side(ema_h4)
-    s_h1 = f_side(ema_htf)
-    s_ch = f_side(ema_ch)
-    up   = (s_d1 == 1 ? 1 : 0) + (s_h4 == 1 ? 1 : 0) + (s_h1 == 1 ? 1 : 0) + (s_ch == 1 ? 1 : 0)
-    dn   = (s_d1 == -1 ? 1 : 0) + (s_h4 == -1 ? 1 : 0) + (s_h1 == -1 ? 1 : 0) + (s_ch == -1 ? 1 : 0)
-    table.cell(t_mtf, 0, 0, "🧭 Tendencia", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.gray, 60))
+    sides = array.from(f_side(d_prev_c, ema_w), f_side(close, ema_d1), f_side(close, ema_h4), f_side(close, ema_htf), f_side(close, ema_ch), f_side(close, d_open))
+    rows  = array.from("Semanal (EMA 20)", "D1 (EMA " + str.tostring(d1_len) + ")", "H4 (EMA 50)",
+         (ema_tf == "60" ? "H1" : ema_tf == "240" ? "H4" : ema_tf == "15" ? "M15" : ema_tf) + " (EMA " + str.tostring(ema_len) + ")",
+         timeframe.period + " (EMA 50)", "Hoy (vs apertura)")
+    filt  = array.from(use_week ? "filtra" : "", use_d1 ? "filtra" : "", use_h4 ? "filtra" : "", use_ema ? "filtra" : "", "", use_today ? "filtra" : "")
+    up = 0
+    dn = 0
+    table.cell(t_mtf, 0, 0, "🧭 Tendencia (de mayor a menor)", text_color=color.white, text_size=size.tiny, bgcolor=color.new(color.gray, 60))
     table.merge_cells(t_mtf, 0, 0, 2, 0)
-    rows = array.from("D1 (EMA " + str.tostring(d1_len) + ")", "H4 (EMA 50)", (ema_tf == "60" ? "H1" : ema_tf == "240" ? "H4" : ema_tf == "15" ? "M15" : ema_tf) + " (EMA " + str.tostring(ema_len) + ")", timeframe.period + " (EMA 50)")
-    sides = array.from(s_d1, s_h4, s_h1, s_ch)
-    filt = array.from(use_d1 ? "filtra" : "", use_h4 ? "filtra" : "", use_ema ? "filtra" : "", "")
-    for j = 0 to 3
+    for j = 0 to 5
         sd = array.get(sides, j)
+        up += sd == 1 ? 1 : 0
+        dn += sd == -1 ? 1 : 0
         table.cell(t_mtf, 0, j + 1, array.get(rows, j), text_color=color.new(color.gray, 20), text_size=size.tiny, text_halign=text.align_right)
         table.cell(t_mtf, 1, j + 1, f_side_txt(sd), text_color=f_side_col(sd), text_size=size.tiny)
         table.cell(t_mtf, 2, j + 1, array.get(filt, j), text_color=color.new(color.gray, 40), text_size=size.tiny)
-    al_txt = up == 4 ? "4/4 alcistas" : dn == 4 ? "4/4 bajistas" : str.tostring(math.max(up, dn)) + "/4 " + (up >= dn ? "alcistas" : "bajistas")
-    table.cell(t_mtf, 0, 5, "Alineación: " + al_txt, text_color=up == 4 ? color.lime : dn == 4 ? color.red : color.white, text_size=size.tiny)
-    table.merge_cells(t_mtf, 0, 5, 2, 5)
+    al_txt = str.tostring(math.max(up, dn)) + "/6 " + (up >= dn ? "alcistas" : "bajistas")
+    table.cell(t_mtf, 0, 7, "Alineación: " + al_txt, text_color=up == 6 ? color.lime : dn == 6 ? color.red : color.white, text_size=size.tiny)
+    table.merge_cells(t_mtf, 0, 7, 2, 7)
 
 //@@ORDERS_BEGIN@@
 // ════════════════════════════════════════════════════════════

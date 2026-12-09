@@ -3,12 +3,58 @@
 | Archivo | Para qué |
 |---|---|
 | `GRZ_v4.1_original.pine` | El indicador tal como llegó (referencia). |
-| `GRZ_v4.4_indicador.pine` | **Versión actual** (v4.4), para operar a mano con alertas. |
-| `GRZ_v4.4_estrategia.pine` | El mismo código más órdenes, para el **Probador de estrategias**. |
+| `GRZ_v4.5_indicador.pine` | **Versión actual** (v4.5), para operar a mano con alertas. |
+| `GRZ_v4.5_estrategia.pine` | El mismo código más órdenes, para el **Probador de estrategias**. |
 | `src/GRZ_template.pine` + `src/build.py` | Fuente común: se edita la plantilla y `python tradingview/src/build.py` genera los dos archivos. |
 
 El backtest en Python está en `backtest/vb_grz.py` (réplica del indicador, 5 años de oro M5 y M15
 de Dukascopy, walk-forward 2021-23 / 2024-26, ejecución realista).
+
+## v4.5: análisis desde la tendencia diaria, para ganar más de la mitad (9-dic-2026)
+
+**Objetivo pedido:** al menos 50% de aciertos, aunque haya que sacrificar cosas.
+
+**Cómo se eligió** (`python backtest/grz_daily.py`): 8 medidas de tendencia de mayor temporalidad
+(pendiente de la EMA diaria, EMA 20 contra EMA 50 diarias, cierre contra EMA 50 diaria, momento de
+10 días, vela diaria anterior, posición en el rango de 10 días, EMA 20 semanal, precio contra la
+apertura del día y H4), combinadas de a 1 y 2. Cada combinación se probó con 11 salidas, 506 en total.
+**Regla fijada antes de correrlo:** aciertos ≥ 50% en 2021-23 **y** en 2024-25, ganancia positiva en
+ambos y al menos 40 operaciones en cada uno. Entre las que cumplen, se elige la de mejor resultado en
+su peor periodo, quitando sus 2 mejores operaciones. 197 de las 506 combinaciones cumplieron la regla,
+así que el efecto no depende de una sola combinación.
+
+**Reglas por defecto de la v4.5** (las de la v4.3 más):
+- **Semanal a favor:** el cierre de ayer está sobre la EMA 20 semanal (largos) o bajo ella (cortos).
+- **Día a favor:** el precio está sobre la apertura del día (largos) o bajo ella (cortos).
+- **Stop fijo de $30, objetivo 1.5R ($45)**, cierre por tiempo a los 3 días.
+
+| | v4.3 (estructural + TP3) | v4.4 maestros ($30 / 2R) | **v4.5 ($30 / 1.5R + semanal + día)** |
+|---|---|---|---|
+| Aciertos | 29% | 51% | **59%** |
+| Aciertos 2021-23 / 2024-25 / 2026 | 30 / 28 / 28% | 63 / 45 / 45% | **67 / 60 / 48%** |
+| Racha perdedora más larga | 11 | 7 | **4** |
+| Operaciones por año | ~50 | ~40 | **~25 (unas 2 al mes)** |
+| Total 5 años con 0.01 lote | ≈ +$990 | +$1,061 | +$904 |
+| Peor caída con 0.01 lote | −$193 | −$250 | −$282 |
+
+Por año con 0.01 lote (v4.5): 2022 +$229 (83% de aciertos) · 2023 +$60 (54%) · 2024 +$142 (62%) ·
+2025 +$371 (59%) · 2026 +$103 (48%).
+
+**Lo que se sacrificó:** la mitad de las operaciones y las ganancias grandes (el máximo es $45 por
+operación con 0.01 lote). La ganancia total en dólares queda parecida.
+
+**Advertencias:**
+- En 2026, el año de prueba, los aciertos bajaron al 48%. Sigue ganando dinero, pero no llegó al
+  50%. Lo realista es esperar **entre 50% y 60%**, no los 67% de 2021-23.
+- La peor caída (−$282 con 0.01 lote) no es menor que la de la v4.4 aunque las rachas sean más
+  cortas. Pasa porque un tercio de las operaciones se cierra por tiempo, con pérdidas o ganancias
+  pequeñas que se van acumulando. **Con $500 sigue siendo 0.01 lote como máximo.**
+- La alternativa "cierre de ayer contra la EMA 50 diaria" en lugar de la semanal quedó en segundo
+  lugar, prácticamente empatada (59%, peor caída −$178). Está como opción en el indicador.
+- Variante más conservadora: objetivo 1R ($30) → 64% de aciertos (61% en 2026), peor caída −$186,
+  pero 2023 salió en −$10.
+- TradingView calcula el día de forma un poco distinta según el símbolo. En XAUUSD el día empieza
+  a las 17:00 de Nueva York, igual que en el backtest.
 
 ## v4.4: calculadora de lotaje, stop fijo y panel multitemporal (9-dic-2026)
 
@@ -213,13 +259,13 @@ tanto los largos como los cortos.
 ## Cómo usarlo en TradingView
 
 **Indicador (operar a mano):**
-1. Editor de Pine → pegar `GRZ_v4.4_indicador.pine` → Guardar → Añadir al gráfico.
+1. Editor de Pine → pegar `GRZ_v4.5_indicador.pine` → Guardar → Añadir al gráfico.
 2. Usarlo en **XAUUSD 15 minutos**, que es donde mejor aguantó.
-3. Crear alerta → condición "GRZ v4.4" → "Cualquier llamada a la función alert()". Avisa cuando
+3. Crear alerta → condición "GRZ v4.5" → "Cualquier llamada a la función alert()". Avisa cuando
    hay setup, cuando el precio entra a la zona, cuando confirma ("ENTRA"), y en SL/TP/BE.
 
 **Estrategia (Probador de estrategias):**
-1. Pegar `GRZ_v4.4_estrategia.pine` como script nuevo y añadirlo al gráfico de XAUUSD 15m.
+1. Pegar `GRZ_v4.5_estrategia.pine` como script nuevo y añadirlo al gráfico de XAUUSD 15m.
 2. Pestaña "Probador de estrategias". Por defecto: capital $10,000, riesgo 1% por operación,
    salida en TP3 y spread cobrado como comisión de $0.15 por onza en cada lado ($0.30 ida y
    vuelta). Si tu bróker cobra otro spread, cámbialo en Propiedades → Comisión.
